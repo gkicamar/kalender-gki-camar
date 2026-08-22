@@ -1,0 +1,55 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function myProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && myProfile().role == 'admin';
+    }
+
+    // Profil PIC (nama, departemen, role, email). TIDAK ADA field password di sini -
+    // password dikelola sepenuhnya oleh Firebase Authentication.
+    match /users/{uid} {
+      allow read: if true;
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role ==
+             (request.resource.data.department == 'Majelis Jemaat' ? 'admin' : 'member');
+      allow update: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow delete: if isAdmin();
+    }
+
+    // Jadwal kegiatan. Publik boleh baca. Hanya PIC departemen terkait / admin yang boleh ubah-hapus,
+    // dan department+pic pada dokumen wajib sesuai profil pembuatnya (anti-spoofing).
+    match /events/{eventId} {
+      allow read: if true;
+      allow create: if isSignedIn()
+        && request.resource.data.department == myProfile().department
+        && request.resource.data.pic == myProfile().name;
+      allow update: if isSignedIn()
+        && (isAdmin() || resource.data.department == myProfile().department)
+        && (isAdmin() || request.resource.data.department == resource.data.department);
+      allow delete: if isSignedIn()
+        && (isAdmin() || resource.data.department == myProfile().department);
+    }
+
+    // Koleksi lama berisi password plain text (peninggalan sistem login lama).
+    // Ditutup total - hapus manual koleksi ini di Firebase Console setelah migrasi selesai.
+    match /accounts/{accId} {
+      allow read, write: if false;
+    }
+
+    // Default: tolak semua yang tidak match di atas.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
