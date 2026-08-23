@@ -22,7 +22,9 @@ import {
   Filter,
   Printer,
   Eye,
-  Image as ImageIcon
+  EyeOff,
+  Image as ImageIcon,
+  Share2
 } from 'lucide-react';
 import { initializeApp } from 'firebase/app';
 import {
@@ -143,6 +145,7 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [authInfo, setAuthInfo] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+  const [showAuthPass, setShowAuthPass] = useState(false);
   
   // Event Form State
   const [isEventModalOpen, setIsEventModalOpen] = useState(false);
@@ -345,6 +348,7 @@ export default function App() {
     setAuthPass('');
     setAuthError('');
     setAuthInfo('');
+    setShowAuthPass(false);
   };
 
   const handleFlyerUpload = (e) => {
@@ -391,6 +395,23 @@ export default function App() {
     });
   };
 
+  // Kirim notifikasi email ke semua akun terdaftar saat ada jadwal BARU. Best-effort:
+  // kalau gagal (belum dikonfigurasi, koneksi, dll), jadwal tetap tersimpan seperti biasa,
+  // notifikasi cuma tidak terkirim - tidak menghalangi alur utama.
+  const notifyNewEvent = async (eventData) => {
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) return;
+      await fetch('/api/notify-new-event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify(eventData),
+      });
+    } catch (e) {
+      console.log('Notifikasi email tidak terkirim:', e.message);
+    }
+  };
+
   const handleSaveEvent = async (e) => {
     e.preventDefault();
     setConflictWarning('');
@@ -431,6 +452,7 @@ export default function App() {
       } else {
         const docRef = await addDoc(collection(db, "events"), { ...eventData, createdAt: eventData.updatedAt });
         updatedEvents.push({ id: docRef.id, ...eventData });
+        notifyNewEvent(eventData);
       }
       updatedEvents.sort((a, b) => new Date(a.date) - new Date(b.date) || a.startTime.localeCompare(b.startTime));
       setEvents(updatedEvents);
@@ -602,6 +624,28 @@ export default function App() {
 
   const handlePrint = () => {
     window.print();
+  };
+
+  const buildShareText = (ev) => {
+    return `📅 ${ev.title}\n🗓️ ${formatDateID(ev.date)}\n⏰ ${ev.startTime} - ${ev.endTime} WIB\n📍 ${ev.room}\n🏷️ ${ev.department}${ev.description ? `\n\n${ev.description}` : ''}\n\nInfo lengkap: Kalender GKI Camar`;
+  };
+
+  const handleShareEvent = async (ev) => {
+    const text = buildShareText(ev);
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: ev.title, text });
+      } catch (e) {
+        // Dibatalkan oleh pengguna, tidak perlu ditangani
+      }
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      alert('Detail kegiatan disalin ke clipboard. Silakan tempel (paste) ke WhatsApp/Email.');
+    } catch (e) {
+      alert(text);
+    }
   };
 
   // Filter Kelola Akun berdasarkan pencarian nama/badan pelayan
@@ -1445,14 +1489,24 @@ export default function App() {
                     </button>
                   )}
                 </div>
-                <input
-                  type="password"
-                  placeholder="••••••••"
-                  value={authPass}
-                  onChange={(e) => setAuthPass(e.target.value)}
-                  className="w-full border-2 border-slate-200 rounded-2xl p-3.5 text-sm focus:border-blue-600 focus:outline-none bg-slate-50/50 font-bold text-slate-700"
-                  required
-                />
+                <div className="relative">
+                  <input
+                    type={showAuthPass ? 'text' : 'password'}
+                    placeholder="••••••••"
+                    value={authPass}
+                    onChange={(e) => setAuthPass(e.target.value)}
+                    className="w-full border-2 border-slate-200 rounded-2xl p-3.5 pr-12 text-sm focus:border-blue-600 focus:outline-none bg-slate-50/50 font-bold text-slate-700"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAuthPass(!showAuthPass)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-blue-600 p-1"
+                    title={showAuthPass ? 'Sembunyikan Password' : 'Lihat Password'}
+                  >
+                    {showAuthPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center gap-3 pt-2 pb-2">
@@ -1608,7 +1662,16 @@ export default function App() {
             {/* Header Modal - terkunci di atas, tidak ikut scroll */}
             <div className="bg-slate-50 p-6 flex justify-between items-center border-b border-slate-200 shrink-0">
               <h3 className="font-black text-blue-950 text-lg uppercase tracking-wide">Detail Kegiatan</h3>
-              <button onClick={() => { setDetailModalOpen(false); setSelectedEvent(null); }} className="text-slate-400 hover:text-rose-500 bg-white shadow-sm p-2 rounded-full font-bold transition shrink-0">✕</button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => handleShareEvent(selectedEvent)}
+                  className="flex items-center gap-1.5 text-blue-600 hover:text-white bg-white hover:bg-blue-600 shadow-sm px-3 py-2 rounded-full font-bold text-xs transition border border-blue-200"
+                  title="Bagikan Kegiatan Ini"
+                >
+                  <Share2 className="w-3.5 h-3.5" /> Bagikan
+                </button>
+                <button onClick={() => { setDetailModalOpen(false); setSelectedEvent(null); }} className="text-slate-400 hover:text-rose-500 bg-white shadow-sm p-2 rounded-full font-bold transition">✕</button>
+              </div>
             </div>
             
             {/* Konten - area yang bisa discroll */}
