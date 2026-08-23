@@ -13,9 +13,9 @@
     "firebase": "latest",
     "jose": "^6.2.10",
     "lucide-react": "latest",
+    "nodemailer": "^9.0.5",
     "react": "^19.2.7",
-    "react-dom": "^19.2.7",
-    "resend": "^6.22.0"
+    "react-dom": "^19.2.7"
   },
   "devDependencies": {
     "@types/react": "^19.2.17",
