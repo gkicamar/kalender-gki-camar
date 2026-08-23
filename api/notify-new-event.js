@@ -1,0 +1,112 @@
+import { Resend } from 'resend';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+
+const FIREBASE_PROJECT_ID = 'kalender-gki-camar';
+
+const JWKS = createRemoteJWKSet(
+  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
+);
+
+// Memverifikasi Firebase ID token dari client TANPA memerlukan Firebase Admin SDK /
+// service account - cukup pakai kunci publik Google. Ini mencegah orang luar memanggil
+// endpoint ini langsung untuk spam email ke seluruh jemaat.
+async function verifyFirebaseIdToken(idToken) {
+  const { payload } = await jwtVerify(idToken, JWKS, {
+    issuer: `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`,
+    audience: FIREBASE_PROJECT_ID,
+  });
+  return payload;
+}
+
+function firestoreFieldToValue(field) {
+  if (!field) return null;
+  if ('stringValue' in field) return field.stringValue;
+  if ('booleanValue' in field) return field.booleanValue;
+  return null;
+}
+
+// Koleksi "users" boleh dibaca publik (lihat firestore.rules), jadi cukup lewat REST API
+// tanpa kredensial khusus.
+async function fetchAllUserEmails() {
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/users?pageSize=300`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Gagal mengambil daftar users: ${res.status}`);
+  const data = await res.json();
+  const documents = data.documents || [];
+  const emails = documents
+    .map((doc) => firestoreFieldToValue(doc.fields?.email))
+    .filter((email) => typeof email === 'string' && email.includes('@'));
+  return [...new Set(emails)];
+}
+
+function buildEmailHtml(ev) {
+  const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  return `
+    <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto;">
+      <h2 style="color:#1e3a8a;">Jadwal Kegiatan Baru</h2>
+      <p style="color:#334155;">Ada jadwal kegiatan baru yang ditambahkan di Kalender GKI Camar:</p>
+      <table style="width:100%; border-collapse:collapse; margin:16px 0;">
+        <tr><td style="padding:6px 0; color:#64748b; width:120px;">Kegiatan</td><td style="padding:6px 0; font-weight:bold; color:#0f172a;">${esc(ev.title)}</td></tr>
+        <tr><td style="padding:6px 0; color:#64748b;">Tanggal</td><td style="padding:6px 0; color:#0f172a;">${esc(ev.date)}</td></tr>
+        <tr><td style="padding:6px 0; color:#64748b;">Waktu</td><td style="padding:6px 0; color:#0f172a;">${esc(ev.startTime)} - ${esc(ev.endTime)} WIB</td></tr>
+        <tr><td style="padding:6px 0; color:#64748b;">Ruangan</td><td style="padding:6px 0; color:#0f172a;">${esc(ev.room)}</td></tr>
+        <tr><td style="padding:6px 0; color:#64748b;">Badan Pelayan</td><td style="padding:6px 0; color:#0f172a;">${esc(ev.department)}</td></tr>
+        <tr><td style="padding:6px 0; color:#64748b;">PIC</td><td style="padding:6px 0; color:#0f172a;">${esc(ev.pic)}</td></tr>
+      </table>
+      ${ev.description ? `<p style="color:#334155; white-space:pre-wrap;">${esc(ev.description)}</p>` : ''}
+      <p style="color:#94a3b8; font-size:12px; margin-top:24px;">Email otomatis dari Kalender GKI Camar.</p>
+    </div>
+  `;
+}
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  if (!process.env.RESEND_API_KEY) {
+    res.status(501).json({ error: 'RESEND_API_KEY belum dikonfigurasi di Vercel.' });
+    return;
+  }
+
+  const idToken = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!idToken) {
+    res.status(401).json({ error: 'Token login tidak ditemukan.' });
+    return;
+  }
+
+  try {
+    await verifyFirebaseIdToken(idToken);
+  } catch (e) {
+    res.status(401).json({ error: 'Token login tidak valid.' });
+    return;
+  }
+
+  const ev = req.body || {};
+  if (!ev.title || !ev.date || !ev.startTime || !ev.endTime) {
+    res.status(400).json({ error: 'Data kegiatan tidak lengkap.' });
+    return;
+  }
+
+  try {
+    const emails = await fetchAllUserEmails();
+    if (emails.length === 0) {
+      res.status(200).json({ sent: 0 });
+      return;
+    }
+
+    const resend = new Resend(process.env.RESEND_API_KEY);
+    await resend.emails.send({
+      from: 'Kalender GKI Camar <onboarding@resend.dev>',
+      to: 'onboarding@resend.dev',
+      bcc: emails,
+      subject: `Jadwal Baru: ${ev.title}`,
+      html: buildEmailHtml(ev),
+    });
+
+    res.status(200).json({ sent: emails.length });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Gagal mengirim notifikasi.' });
+  }
+}

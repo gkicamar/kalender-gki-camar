@@ -395,6 +395,23 @@ export default function App() {
     });
   };
 
+  // Kirim notifikasi email ke semua akun terdaftar saat ada jadwal BARU. Best-effort:
+  // kalau gagal (belum dikonfigurasi, koneksi, dll), jadwal tetap tersimpan seperti biasa,
+  // notifikasi cuma tidak terkirim - tidak menghalangi alur utama.
+  const notifyNewEvent = async (eventData) => {
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) return;
+      await fetch('/api/notify-new-event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify(eventData),
+      });
+    } catch (e) {
+      console.log('Notifikasi email tidak terkirim:', e.message);
+    }
+  };
+
   const handleSaveEvent = async (e) => {
     e.preventDefault();
     setConflictWarning('');
@@ -435,6 +452,7 @@ export default function App() {
       } else {
         const docRef = await addDoc(collection(db, "events"), { ...eventData, createdAt: eventData.updatedAt });
         updatedEvents.push({ id: docRef.id, ...eventData });
+        notifyNewEvent(eventData);
       }
       updatedEvents.sort((a, b) => new Date(a.date) - new Date(b.date) || a.startTime.localeCompare(b.startTime));
       setEvents(updatedEvents);
