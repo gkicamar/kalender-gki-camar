@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Calendar as CalendarIcon, 
   Clock, 
@@ -25,27 +25,38 @@ import {
   Image as ImageIcon
 } from 'lucide-react';
 import { initializeApp } from 'firebase/app';
-import { 
-  getFirestore, 
-  collection, 
-  addDoc, 
-  getDocs, 
-  deleteDoc, 
+import {
+  getFirestore,
+  collection,
+  addDoc,
+  getDocs,
+  getDoc,
+  deleteDoc,
   doc,
+  setDoc,
   updateDoc
 } from 'firebase/firestore';
+import {
+  getAuth,
+  onAuthStateChanged,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signOut
+} from 'firebase/auth';
 
 const firebaseConfig = {
-  apiKey: "AIzaSyD-dummy-key-for-gki-camar",
+  apiKey: "AIzaSyCPcf246ewKmAfqyzZc00KRlfoR8t28YtI",
   authDomain: "kalender-gki-camar.firebaseapp.com",
   projectId: "kalender-gki-camar",
-  storageBucket: "kalender-gki-camar.appspot.com",
-  messagingSenderId: "123456789",
-  appId: "1:123456789:web:abcdef"
+  storageBucket: "kalender-gki-camar.firebasestorage.app",
+  messagingSenderId: "1081204099923",
+  appId: "1:1081204099923:web:cf2f9081eefd1876556fa6"
 };
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
+const auth = getAuth(app);
 
 const DEFAULT_DEPARTMENTS = [
   "Majelis Jemaat",
@@ -127,8 +138,11 @@ export default function App() {
   const [isRegister, setIsRegister] = useState(false);
   const [authDept, setAuthDept] = useState(DEFAULT_DEPARTMENTS[0]);
   const [authName, setAuthName] = useState('');
+  const [authEmail, setAuthEmail] = useState('');
   const [authPass, setAuthPass] = useState('');
   const [authError, setAuthError] = useState('');
+  const [authInfo, setAuthInfo] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
   
   // Event Form State
   const [isEventModalOpen, setIsEventModalOpen] = useState(false);
@@ -157,14 +171,43 @@ export default function App() {
   // Kelola Akun (PIC) State
   const [editingAccountId, setEditingAccountId] = useState(null);
   const [editAccountName, setEditAccountName] = useState('');
-  const [editAccountPass, setEditAccountPass] = useState('');
   const [editAccountDept, setEditAccountDept] = useState('');
   const [accountSearch, setAccountSearch] = useState('');
 
   const [currentMonth, setCurrentMonth] = useState(new Date());
 
+  // Menandai uid yang sedang dalam proses registrasi, supaya listener onAuthStateChanged
+  // tidak sempat memaksa keluar hanya karena dokumen profil "users" belum tersimpan.
+  const skipProfileCheckRef = useRef(null);
+
   useEffect(() => {
     fetchData();
+  }, []);
+
+  // Pantau status login Firebase Auth. Saat sesi aktif (termasuk setelah refresh halaman),
+  // ambil profil PIC dari koleksi "users". Jika profil tidak ada (mis. akun sudah dihapus
+  // admin), paksa keluar.
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        setUser(null);
+        return;
+      }
+      try {
+        const snap = await getDoc(doc(db, "users", fbUser.uid));
+        if (snap.exists()) {
+          const profile = snap.data();
+          setUser({ uid: fbUser.uid, department: profile.department, name: profile.name, role: profile.role });
+        } else if (skipProfileCheckRef.current !== fbUser.uid) {
+          // Bukan sesi registrasi yang sedang berjalan -> profil memang tidak ada (mis. dihapus admin).
+          await signOut(auth);
+          setUser(null);
+        }
+      } catch (e) {
+        setUser(null);
+      }
+    });
+    return () => unsub();
   }, []);
 
   const fetchData = async () => {
@@ -174,82 +217,134 @@ export default function App() {
       eventsList.sort((a, b) => new Date(a.date) - new Date(b.date) || a.startTime.localeCompare(b.startTime));
       setEvents(eventsList);
 
-      const accountsSnap = await getDocs(collection(db, "accounts"));
-      const accountsList = accountsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      if (accountsList.length > 0) {
-        setRegisteredAccounts(accountsList);
-      }
+      const usersSnap = await getDocs(collection(db, "users"));
+      const usersList = usersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setRegisteredAccounts(usersList);
     } catch (e) {
       console.log("Mode offline aktif");
+    }
+  };
+
+  const mapAuthError = (err) => {
+    switch (err.code) {
+      case 'auth/email-already-in-use':
+        return 'Email ini sudah terdaftar! Silakan gunakan email lain atau langsung Login.';
+      case 'auth/invalid-email':
+        return 'Format email tidak valid.';
+      case 'auth/weak-password':
+        return 'Password terlalu pendek. Minimal 6 karakter.';
+      case 'auth/user-not-found':
+      case 'auth/invalid-credential':
+      case 'auth/wrong-password':
+        return 'Email atau Password salah, atau akun belum terdaftar!';
+      case 'auth/too-many-requests':
+        return 'Terlalu banyak percobaan gagal. Coba lagi beberapa saat lagi.';
+      default:
+        return 'Terjadi kesalahan: ' + err.message;
     }
   };
 
   const handleLoginRegister = async (e) => {
     e.preventDefault();
     setAuthError('');
+    setAuthInfo('');
 
-    if (!authName.trim() || !authPass.trim()) {
-      setAuthError('Nama PIC dan Password wajib diisi!');
+    if (!authEmail.trim() || !authPass.trim() || (isRegister && !authName.trim())) {
+      setAuthError(isRegister ? 'Nama PIC, Email, dan Password wajib diisi!' : 'Email dan Password wajib diisi!');
       return;
     }
 
-    const cleanName = authName.trim().toLowerCase();
+    const cleanEmail = authEmail.trim().toLowerCase();
+    setAuthLoading(true);
 
     if (isRegister) {
       if (authDept !== "Majelis Jemaat") {
         const countDept = registeredAccounts.filter(acc => acc.department === authDept).length;
         if (countDept >= 3) {
           setAuthError(`Batas maksimal 3 akun untuk "${authDept}" telah tercapai.`);
+          setAuthLoading(false);
           return;
         }
       }
 
+      const cleanName = authName.trim().toLowerCase();
       const existing = registeredAccounts.find(acc => acc.name.toLowerCase() === cleanName);
       if (existing) {
         setAuthError('Nama PIC ini sudah terdaftar! Silakan gunakan nama lain atau langsung Login.');
+        setAuthLoading(false);
         return;
       }
 
-      const newAcc = {
+      const newProfile = {
         department: authDept,
         name: authName.trim(),
-        password: authPass,
+        email: cleanEmail,
         role: authDept === "Majelis Jemaat" ? "admin" : "member"
       };
 
       try {
-        const docRef = await addDoc(collection(db, "accounts"), newAcc);
-        setRegisteredAccounts([...registeredAccounts, { id: docRef.id, ...newAcc }]);
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, authPass);
+        skipProfileCheckRef.current = cred.user.uid;
+        await setDoc(doc(db, "users", cred.user.uid), newProfile);
+        setRegisteredAccounts([...registeredAccounts, { id: cred.user.uid, ...newProfile }]);
+        setUser({ uid: cred.user.uid, department: newProfile.department, name: newProfile.name, role: newProfile.role });
+        skipProfileCheckRef.current = null;
+        setIsAuthOpen(false);
+        resetAuthForm();
       } catch (err) {
-        setRegisteredAccounts([...registeredAccounts, { id: Date.now().toString(), ...newAcc }]);
+        setAuthError(mapAuthError(err));
       }
-
-      setUser({ department: newAcc.department, name: newAcc.name, role: newAcc.role });
-      setIsAuthOpen(false);
-      resetAuthForm();
     } else {
-      const found = registeredAccounts.find(acc => acc.name.toLowerCase() === cleanName && acc.password === authPass);
-      
-      if (!found) {
-        setAuthError('Nama PIC atau Password salah, atau akun belum terdaftar!');
-        return;
-      }
+      try {
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, authPass);
+        const snap = await getDoc(doc(db, "users", cred.user.uid));
 
-      if (found.department !== authDept) {
-        setAuthError(`Akses Ditolak: Akun Anda terdaftar di "${found.department}", bukan "${authDept}".`);
-        return;
-      }
+        if (!snap.exists()) {
+          await signOut(auth);
+          setAuthError('Profil akun tidak ditemukan. Hubungi admin.');
+          setAuthLoading(false);
+          return;
+        }
 
-      setUser({ department: found.department, name: found.name, role: found.role });
-      setIsAuthOpen(false);
-      resetAuthForm();
+        const profile = snap.data();
+        if (profile.department !== authDept) {
+          await signOut(auth);
+          setAuthError(`Akses Ditolak: Akun Anda terdaftar di "${profile.department}", bukan "${authDept}".`);
+          setAuthLoading(false);
+          return;
+        }
+
+        setUser({ uid: cred.user.uid, department: profile.department, name: profile.name, role: profile.role });
+        setIsAuthOpen(false);
+        resetAuthForm();
+      } catch (err) {
+        setAuthError(mapAuthError(err));
+      }
+    }
+    setAuthLoading(false);
+  };
+
+  const handleForgotPassword = async () => {
+    setAuthError('');
+    setAuthInfo('');
+    if (!authEmail.trim()) {
+      setAuthError('Isi kolom Email terlebih dahulu untuk mengirim link reset password.');
+      return;
+    }
+    try {
+      await sendPasswordResetEmail(auth, authEmail.trim().toLowerCase());
+      setAuthInfo('Link reset password telah dikirim ke email Anda (jika terdaftar). Silakan cek inbox/folder spam.');
+    } catch (err) {
+      setAuthError(mapAuthError(err));
     }
   };
 
   const resetAuthForm = () => {
     setAuthName('');
+    setAuthEmail('');
     setAuthPass('');
     setAuthError('');
+    setAuthInfo('');
   };
 
   const handleFlyerUpload = (e) => {
@@ -398,20 +493,20 @@ export default function App() {
   const openEditAccount = (acc) => {
     setEditingAccountId(acc.id);
     setEditAccountName(acc.name);
-    setEditAccountPass(acc.password);
     setEditAccountDept(acc.department);
   };
 
   const cancelEditAccount = () => {
     setEditingAccountId(null);
     setEditAccountName('');
-    setEditAccountPass('');
     setEditAccountDept('');
   };
 
+  // Password tidak lagi dikelola di sini - password dipegang penuh oleh Firebase Authentication
+  // dan tidak bisa dilihat/diubah paksa oleh admin. Gunakan handleSendResetPassword di bawah.
   const handleSaveAccount = async (accId) => {
-    if (!editAccountName.trim() || !editAccountPass.trim()) {
-      alert('Nama PIC dan Password wajib diisi!');
+    if (!editAccountName.trim()) {
+      alert('Nama PIC wajib diisi!');
       return;
     }
 
@@ -426,15 +521,15 @@ export default function App() {
 
     const updatedData = {
       name: editAccountName.trim(),
-      password: editAccountPass,
       department: editAccountDept,
       role: editAccountDept === "Majelis Jemaat" ? "admin" : "member"
     };
 
     try {
-      await updateDoc(doc(db, "accounts", accId), updatedData);
+      await updateDoc(doc(db, "users", accId), updatedData);
     } catch (e) {
-      // Tetap update lokal walau offline
+      alert('Gagal menyimpan perubahan. Coba lagi.');
+      return;
     }
 
     const updatedAccounts = registeredAccounts.map(acc =>
@@ -443,12 +538,25 @@ export default function App() {
     setRegisteredAccounts(updatedAccounts);
 
     // Jika akun yang diedit adalah akun yang sedang login, sinkronkan sesi login saat ini
-    const editedAccBefore = registeredAccounts.find(acc => acc.id === accId);
-    if (user && editedAccBefore && user.name === editedAccBefore.name) {
-      setUser({ department: updatedData.department, name: updatedData.name, role: updatedData.role });
+    if (user && user.uid === accId) {
+      setUser({ ...user, department: updatedData.department, name: updatedData.name, role: updatedData.role });
     }
 
     cancelEditAccount();
+  };
+
+  const handleSendResetPassword = async (acc) => {
+    if (!acc.email) {
+      alert('Akun ini tidak memiliki email tercatat.');
+      return;
+    }
+    if (!window.confirm(`Kirim email reset password ke "${acc.name}" (${acc.email})?`)) return;
+    try {
+      await sendPasswordResetEmail(auth, acc.email);
+      alert(`Email reset password telah dikirim ke ${acc.email}.`);
+    } catch (err) {
+      alert('Gagal mengirim email reset password: ' + err.message);
+    }
   };
 
   const handleDeleteAccount = async (acc) => {
@@ -456,10 +564,10 @@ export default function App() {
       alert('Tidak bisa menghapus. Minimal harus ada 1 akun Majelis Jemaat aktif.');
       return;
     }
-    if (!window.confirm(`Yakin ingin menghapus akun "${acc.name}" (${acc.department})?`)) return;
+    if (!window.confirm(`Yakin ingin menghapus akun "${acc.name}" (${acc.department})? Ini akan menghapus profilnya dari sistem (akses ke aplikasi langsung dicabut); kredensial login Firebase-nya perlu dihapus manual di Firebase Console jika ingin membersihkan total.`)) return;
 
     try {
-      await deleteDoc(doc(db, "accounts", acc.id));
+      await deleteDoc(doc(db, "users", acc.id));
     } catch (e) {
       // Tetap hapus lokal walau offline
     }
@@ -631,8 +739,8 @@ export default function App() {
 
                 <div className="w-px h-8 bg-white/20 mx-1"></div>
 
-                <button 
-                  onClick={() => setUser(null)}
+                <button
+                  onClick={() => signOut(auth)}
                   className="flex items-center gap-1.5 bg-rose-600 hover:bg-rose-500 text-white px-3 py-1.5 rounded-xl text-xs font-bold shadow-lg transition transform active:scale-95"
                 >
                   <LogOut className="w-3.5 h-3.5" /> Keluar
@@ -1141,7 +1249,7 @@ export default function App() {
                     <tr>
                       <th className="p-3">Nama PIC</th>
                       <th className="p-3">Badan Pelayan</th>
-                      <th className="p-3">Password</th>
+                      <th className="p-3">Email</th>
                       <th className="p-3">Role</th>
                       <th className="p-3 text-right">Aksi</th>
                     </tr>
@@ -1177,15 +1285,7 @@ export default function App() {
                                   ))}
                                 </select>
                               </td>
-                              <td className="p-3">
-                                <input
-                                  type="text"
-                                  value={editAccountPass}
-                                  onChange={(e) => setEditAccountPass(e.target.value)}
-                                  placeholder="Password baru"
-                                  className="w-full border-2 border-blue-300 rounded-xl px-3 py-2 text-sm font-bold text-slate-800 focus:outline-none focus:border-blue-600"
-                                />
-                              </td>
+                              <td className="p-3 text-xs font-semibold text-slate-500">{acc.email}</td>
                               <td className="p-3 text-xs font-bold text-slate-400 uppercase">
                                 {editAccountDept === "Majelis Jemaat" ? "Admin" : "Member"}
                               </td>
@@ -1216,7 +1316,7 @@ export default function App() {
                                   {acc.department}
                                 </span>
                               </td>
-                              <td className="p-3 font-mono text-slate-500">••••••••</td>
+                              <td className="p-3 text-xs font-semibold text-slate-500">{acc.email}</td>
                               <td className="p-3">
                                 {acc.role === 'admin' ? (
                                   <span className="flex items-center gap-1.5 text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg text-xs font-bold w-fit">
@@ -1230,6 +1330,13 @@ export default function App() {
                               </td>
                               <td className="p-3 text-right">
                                 <div className="flex justify-end gap-2">
+                                  <button
+                                    onClick={() => handleSendResetPassword(acc)}
+                                    className="text-slate-400 hover:text-amber-600 hover:bg-amber-100 p-2 rounded-xl transition shadow-sm bg-white border border-slate-200"
+                                    title="Kirim Email Reset Password"
+                                  >
+                                    <Shield className="w-4 h-4" />
+                                  </button>
                                   <button
                                     onClick={() => openEditAccount(acc)}
                                     className="text-slate-400 hover:text-blue-600 hover:bg-blue-100 p-2 rounded-xl transition shadow-sm bg-white border border-slate-200"
@@ -1278,11 +1385,18 @@ export default function App() {
               </div>
             )}
 
+            {authInfo && (
+              <div className="mb-6 bg-emerald-50 border-2 border-emerald-200 text-emerald-700 p-4 rounded-2xl text-sm flex items-center gap-3 shadow-sm font-semibold leading-snug">
+                <CheckCircle className="w-6 h-6 shrink-0" />
+                <span>{authInfo}</span>
+              </div>
+            )}
+
             <form onSubmit={handleLoginRegister} className="space-y-4">
               <div>
                 <label className="block text-xs font-black text-slate-500 mb-2 uppercase tracking-wider">Badan Pelayan</label>
-                <select 
-                  value={authDept} 
+                <select
+                  value={authDept}
                   onChange={(e) => setAuthDept(e.target.value)}
                   className="w-full border-2 border-slate-200 rounded-2xl p-3.5 text-sm focus:border-blue-600 focus:outline-none bg-slate-50/50 font-bold text-slate-700"
                 >
@@ -1292,23 +1406,48 @@ export default function App() {
                 </select>
               </div>
 
+              {isRegister && (
+                <div>
+                  <label className="block text-xs font-black text-slate-500 mb-2 uppercase tracking-wider">Nama PIC</label>
+                  <input
+                    type="text"
+                    placeholder="Contoh: Bpk. Budi"
+                    value={authName}
+                    onChange={(e) => setAuthName(e.target.value)}
+                    className="w-full border-2 border-slate-200 rounded-2xl p-3.5 text-sm focus:border-blue-600 focus:outline-none bg-slate-50/50 font-bold text-slate-700"
+                    required
+                  />
+                </div>
+              )}
+
               <div>
-                <label className="block text-xs font-black text-slate-500 mb-2 uppercase tracking-wider">Nama PIC</label>
-                <input 
-                  type="text" 
-                  placeholder="Contoh: Bpk. Budi" 
-                  value={authName}
-                  onChange={(e) => setAuthName(e.target.value)}
+                <label className="block text-xs font-black text-slate-500 mb-2 uppercase tracking-wider">Email</label>
+                <input
+                  type="email"
+                  placeholder="nama@email.com"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
                   className="w-full border-2 border-slate-200 rounded-2xl p-3.5 text-sm focus:border-blue-600 focus:outline-none bg-slate-50/50 font-bold text-slate-700"
                   required
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-black text-slate-500 mb-2 uppercase tracking-wider">Password</label>
-                <input 
-                  type="password" 
-                  placeholder="••••••••" 
+                <div className="flex justify-between items-center mb-2">
+                  <label className="block text-xs font-black text-slate-500 uppercase tracking-wider">Password</label>
+                  {!isRegister && (
+                    <button
+                      type="button"
+                      onClick={handleForgotPassword}
+                      className="text-xs font-bold text-blue-600 hover:underline"
+                    >
+                      Lupa Password?
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  placeholder="••••••••"
                   value={authPass}
                   onChange={(e) => setAuthPass(e.target.value)}
                   className="w-full border-2 border-slate-200 rounded-2xl p-3.5 text-sm focus:border-blue-600 focus:outline-none bg-slate-50/50 font-bold text-slate-700"
@@ -1317,11 +1456,11 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-3 pt-2 pb-2">
-                <input 
-                  type="checkbox" 
-                  id="regToggle" 
-                  checked={isRegister} 
-                  onChange={(e) => setIsRegister(e.target.checked)}
+                <input
+                  type="checkbox"
+                  id="regToggle"
+                  checked={isRegister}
+                  onChange={(e) => { setIsRegister(e.target.checked); setAuthError(''); setAuthInfo(''); }}
                   className="rounded text-blue-700 focus:ring-blue-600 w-5 h-5 cursor-pointer border-slate-300"
                 />
                 <label htmlFor="regToggle" className="text-sm text-slate-600 select-none cursor-pointer font-bold">
@@ -1329,11 +1468,12 @@ export default function App() {
                 </label>
               </div>
 
-              <button 
-                type="submit" 
-                className="w-full bg-blue-700 hover:bg-blue-800 text-white font-black uppercase tracking-wider py-4 rounded-2xl text-sm shadow-xl shadow-blue-700/30 transition mt-2"
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="w-full bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white font-black uppercase tracking-wider py-4 rounded-2xl text-sm shadow-xl shadow-blue-700/30 transition mt-2"
               >
-                {isRegister ? 'Daftar Akun Baru' : 'Masuk (Login)'}
+                {authLoading ? 'Memproses...' : (isRegister ? 'Daftar Akun Baru' : 'Masuk (Login)')}
               </button>
             </form>
           </div>
