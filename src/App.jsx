@@ -46,12 +46,12 @@ import {
 } from 'firebase/auth';
 
 const firebaseConfig = {
-  apiKey: "AIzaSyD-dummy-key-for-gki-camar",
+  apiKey: "AIzaSyCPcf246ewKmAfqyzZc00KRlfoR8t28YtI",
   authDomain: "kalender-gki-camar.firebaseapp.com",
   projectId: "kalender-gki-camar",
-  storageBucket: "kalender-gki-camar.appspot.com",
-  messagingSenderId: "123456789",
-  appId: "1:123456789:web:abcdef"
+  storageBucket: "kalender-gki-camar.firebasestorage.app",
+  messagingSenderId: "1081204099923",
+  appId: "1:1081204099923:web:cf2f9081eefd1876556fa6"
 };
 
 const app = initializeApp(firebaseConfig);
