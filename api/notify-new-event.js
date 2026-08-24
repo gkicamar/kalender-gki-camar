@@ -1,4 +1,4 @@
-import { Resend } from 'resend';
+import nodemailer from 'nodemailer';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 
 const FIREBASE_PROJECT_ID = 'kalender-gki-camar';
@@ -65,8 +65,8 @@ export default async function handler(req, res) {
     return;
   }
 
-  if (!process.env.RESEND_API_KEY) {
-    res.status(501).json({ error: 'RESEND_API_KEY belum dikonfigurasi di Vercel.' });
+  if (!process.env.GMAIL_USER || !process.env.GMAIL_APP_PASSWORD) {
+    res.status(501).json({ error: 'GMAIL_USER / GMAIL_APP_PASSWORD belum dikonfigurasi di Vercel.' });
     return;
   }
 
@@ -96,10 +96,17 @@ export default async function handler(req, res) {
       return;
     }
 
-    const resend = new Resend(process.env.RESEND_API_KEY);
-    await resend.emails.send({
-      from: 'Kalender GKI Camar <onboarding@resend.dev>',
-      to: 'onboarding@resend.dev',
+    const transporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: process.env.GMAIL_USER,
+        pass: process.env.GMAIL_APP_PASSWORD,
+      },
+    });
+
+    await transporter.sendMail({
+      from: `"Kalender GKI Camar" <${process.env.GMAIL_USER}>`,
+      to: process.env.GMAIL_USER,
       bcc: emails,
       subject: `Jadwal Baru: ${ev.title}`,
       html: buildEmailHtml(ev),
