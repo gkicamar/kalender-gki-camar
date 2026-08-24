@@ -39,12 +39,27 @@ async function fetchAllUserEmails() {
   return [...new Set(emails)];
 }
 
-function buildEmailHtml(ev) {
+// Data URL flyer dari client berbentuk "data:image/jpeg;base64,...." - pisahkan
+// mime type dan payload base64-nya supaya bisa dilampirkan lewat nodemailer.
+function parseFlyerDataUrl(dataUrl) {
+  if (typeof dataUrl !== 'string') return null;
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!match) return null;
+  const mime = match[1];
+  const ext = mime.split('/')[1] === 'jpeg' ? 'jpg' : mime.split('/')[1];
+  return { mime, base64: match[2], filename: `flyer.${ext}` };
+}
+
+function buildEmailHtml(ev, isUpdate, hasFlyer) {
   const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const heading = isUpdate ? 'Perubahan Jadwal Kegiatan' : 'Jadwal Kegiatan Baru';
+  const intro = isUpdate
+    ? 'Ada jadwal kegiatan yang DIUBAH di Kalender GKI Camar:'
+    : 'Ada jadwal kegiatan baru yang ditambahkan di Kalender GKI Camar:';
   return `
     <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto;">
-      <h2 style="color:#1e3a8a;">Jadwal Kegiatan Baru</h2>
-      <p style="color:#334155;">Ada jadwal kegiatan baru yang ditambahkan di Kalender GKI Camar:</p>
+      <h2 style="color:#1e3a8a;">${heading}</h2>
+      <p style="color:#334155;">${intro}</p>
       <table style="width:100%; border-collapse:collapse; margin:16px 0;">
         <tr><td style="padding:6px 0; color:#64748b; width:120px;">Kegiatan</td><td style="padding:6px 0; font-weight:bold; color:#0f172a;">${esc(ev.title)}</td></tr>
         <tr><td style="padding:6px 0; color:#64748b;">Tanggal</td><td style="padding:6px 0; color:#0f172a;">${esc(ev.date)}</td></tr>
@@ -54,6 +69,7 @@ function buildEmailHtml(ev) {
         <tr><td style="padding:6px 0; color:#64748b;">PIC</td><td style="padding:6px 0; color:#0f172a;">${esc(ev.pic)}</td></tr>
       </table>
       ${ev.description ? `<p style="color:#334155; white-space:pre-wrap;">${esc(ev.description)}</p>` : ''}
+      ${hasFlyer ? `<div style="margin-top:16px;"><img src="cid:flyer" alt="Flyer" style="max-width:100%; border-radius:8px; border:1px solid #e2e8f0;" /></div>` : ''}
       <p style="color:#94a3b8; font-size:12px; margin-top:24px;">Email otomatis dari Kalender GKI Camar.</p>
     </div>
   `;
@@ -96,6 +112,9 @@ export default async function handler(req, res) {
       return;
     }
 
+    const isUpdate = !!ev.isUpdate;
+    const flyer = parseFlyerDataUrl(ev.flyer);
+
     const transporter = nodemailer.createTransport({
       service: 'gmail',
       auth: {
@@ -108,8 +127,11 @@ export default async function handler(req, res) {
       from: `"Kalender GKI Camar" <${process.env.GMAIL_USER}>`,
       to: process.env.GMAIL_USER,
       bcc: emails,
-      subject: `Jadwal Baru: ${ev.title}`,
-      html: buildEmailHtml(ev),
+      subject: `${isUpdate ? 'Perubahan Jadwal' : 'Jadwal Baru'}: ${ev.title}`,
+      html: buildEmailHtml(ev, isUpdate, !!flyer),
+      attachments: flyer
+        ? [{ filename: flyer.filename, content: flyer.base64, encoding: 'base64', cid: 'flyer' }]
+        : [],
     });
 
     res.status(200).json({ sent: emails.length });
