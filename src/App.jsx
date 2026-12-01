@@ -24,7 +24,11 @@ import {
   Eye,
   EyeOff,
   Image as ImageIcon,
-  Share2
+  Share2,
+  Repeat,
+  KeyRound,
+  Copy,
+  Newspaper
 } from 'lucide-react';
 import { initializeApp } from 'firebase/app';
 import {
@@ -46,6 +50,19 @@ import {
   sendPasswordResetEmail,
   signOut
 } from 'firebase/auth';
+import {
+  MAX_REPEAT,
+  todayStr,
+  addDaysStr,
+  addMonthsStr,
+  sortEvents,
+  buildRecurrenceDates,
+  describeRecurrence,
+  getWeekRange,
+  groupWeekEvents,
+  buildAgendaHtml,
+  buildAgendaText
+} from './scheduleUtils';
 
 const firebaseConfig = {
   apiKey: "AIzaSyCPcf246ewKmAfqyzZc00KRlfoR8t28YtI",
@@ -101,7 +118,34 @@ const ID_HOLIDAYS = {
   "2026-06-01": "Hari Lahir Pancasila",
   "2026-07-16": "Tahun Baru Islam",
   "2026-08-17": "Hari Kemerdekaan RI",
-  "2026-12-25": "Hari Raya Natal"
+  "2026-12-25": "Hari Raya Natal",
+  // 2027 - SKB 3 Menteri No. 1205/3/2 Tahun 2026: 18 libur nasional + 8 cuti bersama
+  "2027-01-01": "Tahun Baru Masehi",
+  "2027-01-05": "Isra Mi'raj Nabi Muhammad SAW",
+  "2027-02-05": "Cuti Bersama Tahun Baru Imlek",
+  "2027-02-06": "Tahun Baru Imlek",
+  "2027-03-08": "Hari Suci Nyepi",
+  "2027-03-09": "Cuti Bersama Idul Fitri",
+  "2027-03-10": "Idul Fitri",
+  "2027-03-11": "Idul Fitri",
+  "2027-03-12": "Cuti Bersama Idul Fitri",
+  "2027-03-15": "Cuti Bersama Idul Fitri",
+  "2027-03-25": "Cuti Bersama Wafat Yesus Kristus",
+  "2027-03-26": "Wafat Yesus Kristus",
+  "2027-03-28": "Hari Paskah",
+  "2027-05-01": "Hari Buruh",
+  "2027-05-06": "Kenaikan Yesus Kristus",
+  "2027-05-17": "Idul Adha",
+  "2027-05-18": "Cuti Bersama Idul Adha",
+  "2027-05-19": "Cuti Bersama Waisak",
+  "2027-05-20": "Hari Raya Waisak",
+  "2027-06-01": "Hari Lahir Pancasila",
+  "2027-06-06": "Tahun Baru Islam",
+  "2027-08-15": "Maulid Nabi Muhammad SAW",
+  "2027-08-17": "Hari Kemerdekaan RI",
+  "2027-12-24": "Cuti Bersama Hari Raya Natal",
+  "2027-12-25": "Hari Raya Natal",
+  "2027-12-26": "Isra Mi'raj Nabi Muhammad SAW"
 };
 
 const formatDateID = (dateStr) => {
@@ -158,6 +202,14 @@ export default function App() {
   const [eventDesc, setEventDesc] = useState('');
   const [eventFlyer, setEventFlyer] = useState(null);
   const [conflictWarning, setConflictWarning] = useState('');
+  const [savingEvent, setSavingEvent] = useState(false);
+  const [eventSpeaker, setEventSpeaker] = useState('');
+  const [repeatFreq, setRepeatFreq] = useState('none');
+  const [repeatUntil, setRepeatUntil] = useState('');
+  const [confirmedSkipKey, setConfirmedSkipKey] = useState('');
+  const [editScope, setEditScope] = useState('single');
+  const [seriesDeleteTarget, setSeriesDeleteTarget] = useState(null);
+  const [agendaDate, setAgendaDate] = useState(todayStr());
 
   // Detail Modal State
   const [detailModalOpen, setDetailModalOpen] = useState(false);
@@ -225,6 +277,18 @@ export default function App() {
       setRegisteredAccounts(usersList);
     } catch (e) {
       console.log("Mode offline aktif");
+    }
+
+    // Daftar Badan Pelayan & Ruangan yang dikelola admin (Firestore: settings/general).
+    try {
+      const settingsSnap = await getDoc(doc(db, "settings", "general"));
+      if (settingsSnap.exists()) {
+        const st = settingsSnap.data();
+        if (Array.isArray(st.departments) && st.departments.length) setDepartments(st.departments);
+        if (Array.isArray(st.rooms) && st.rooms.length) setRooms(st.rooms);
+      }
+    } catch {
+      // Belum ada / belum diizinkan rules: tetap pakai daftar bawaan.
     }
   };
 
@@ -386,93 +450,163 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
-  const checkConflict = (date, startTime, endTime, room, excludeId = null) => {
+  const checkConflict = (date, startTime, endTime, room, exclude = []) => {
     if (room === "Di luar gereja") return false;
-    return events.some(ev => {
-      if (excludeId && ev.id === excludeId) return false;
-      if (ev.date !== date || ev.room !== room) return false;
-      return (startTime < ev.endTime && endTime > ev.startTime);
-    });
+    const ex = new Set([].concat(exclude));
+    return events.some(ev => !ex.has(ev.id) && ev.date === date && ev.room === room && startTime < ev.endTime && endTime > ev.startTime);
   };
 
   // Kirim notifikasi email ke semua akun terdaftar saat ada jadwal baru ATAU diubah.
-  // Best-effort: kalau gagal (belum dikonfigurasi, koneksi, dll), jadwal tetap tersimpan
-  // seperti biasa, notifikasi cuma tidak terkirim - tidak menghalangi alur utama.
-  const notifyEventChange = async (eventData, isUpdate) => {
+  // Jadwal rutin cukup 1 email ringkasan per seri (bukan per tanggal) supaya kuota harian
+  // Gmail tidak cepat habis. Best-effort: kalau gagal, jadwal tetap tersimpan.
+  const notifyEventChange = async (eventData, isUpdate, recurrenceText = '') => {
     try {
       const idToken = await auth.currentUser?.getIdToken();
       if (!idToken) return;
       await fetch('/api/notify-new-event', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
-        body: JSON.stringify({ ...eventData, isUpdate }),
+        body: JSON.stringify({ ...eventData, isUpdate, recurrenceText }),
       });
     } catch (e) {
       console.log('Notifikasi email tidak terkirim:', e.message);
     }
   };
 
+  const closeEventForm = () => {
+    setIsEventModalOpen(false);
+    resetEventForm();
+  };
+
   const handleSaveEvent = async (e) => {
     e.preventDefault();
+    if (savingEvent) return; // cegah klik dobel yang membuat jadwal kembar
     setConflictWarning('');
 
     if (!eventTitle || !eventDate || !eventStartTime || !eventEndTime) {
       alert('Semua kolom wajib diisi!');
       return;
     }
-
     if (eventStartTime >= eventEndTime) {
       alert('Jam selesai harus lebih akhir dari jam mulai!');
       return;
     }
 
+    const original = editingEventId ? events.find(ev => ev.id === editingEventId) : null;
+    const common = {
+      title: eventTitle,
+      startTime: eventStartTime,
+      endTime: eventEndTime,
+      room: eventRoom,
+      speaker: eventSpeaker.trim(),
+      description: eventDesc,
+      // Saat diedit, Badan Pelayan & PIC tetap milik pembuat aslinya (admin yang mengedit tidak mengambil alih).
+      department: original ? original.department : user.department,
+      pic: original ? original.pic : user.name,
+      updatedAt: new Date().toISOString()
+    };
+
+    setSavingEvent(true);
+    try {
+      if (!original && repeatFreq !== 'none') await createRecurringEvents(common);
+      else if (original?.seriesId && editScope === 'series') await updateSeriesFromHere(original, common);
+      else await saveSingleEvent(original, common);
+    } finally {
+      setSavingEvent(false);
+    }
+  };
+
+  const saveSingleEvent = async (original, common) => {
     if (checkConflict(eventDate, eventStartTime, eventEndTime, eventRoom, editingEventId)) {
       setConflictWarning(`⚠️ PENTING: Ruangan "${eventRoom}" sudah dipakai pada jam tersebut! Silakan pilih waktu/ruangan lain.`);
       return;
     }
-
-    const eventData = {
-      title: eventTitle,
-      date: eventDate,
-      startTime: eventStartTime,
-      endTime: eventEndTime,
-      room: eventRoom,
-      department: user.department,
-      pic: user.name,
-      description: eventDesc,
-      flyer: eventFlyer, // Simpan Data base64 Flyer
-      updatedAt: new Date().toISOString()
-    };
-
+    const eventData = { ...common, date: eventDate, flyer: eventFlyer };
     try {
-      let updatedEvents = [...events];
-      if (editingEventId) {
-        await updateDoc(doc(db, "events", editingEventId), eventData);
-        updatedEvents = events.map(ev => ev.id === editingEventId ? { ...ev, ...eventData } : ev);
-        notifyEventChange(eventData, true);
+      if (original) {
+        await updateDoc(doc(db, "events", original.id), eventData);
+        setEvents(prev => sortEvents(prev.map(ev => ev.id === original.id ? { ...ev, ...eventData } : ev)));
       } else {
-        const docRef = await addDoc(collection(db, "events"), { ...eventData, createdAt: eventData.updatedAt });
-        updatedEvents.push({ id: docRef.id, ...eventData });
-        notifyEventChange(eventData, false);
+        const docRef = await addDoc(collection(db, "events"), { ...eventData, createdAt: common.updatedAt });
+        setEvents(prev => sortEvents([...prev, { id: docRef.id, ...eventData }]));
       }
-      updatedEvents.sort((a, b) => new Date(a.date) - new Date(b.date) || a.startTime.localeCompare(b.startTime));
-      setEvents(updatedEvents);
-      
-      setIsEventModalOpen(false);
-      resetEventForm();
-    } catch (e) {
-      let updatedEvents = [...events];
-      if (editingEventId) {
-        updatedEvents = events.map(ev => ev.id === editingEventId ? { ...ev, ...eventData } : ev);
-      } else {
-        updatedEvents.push({ id: Date.now().toString(), ...eventData });
-      }
-      updatedEvents.sort((a, b) => new Date(a.date) - new Date(b.date) || a.startTime.localeCompare(b.startTime));
-      setEvents(updatedEvents);
-
-      setIsEventModalOpen(false);
-      resetEventForm();
+      notifyEventChange(eventData, !!original);
+      closeEventForm();
+    } catch (err) {
+      alert('Gagal menyimpan jadwal: ' + err.message);
     }
+  };
+
+  // Jadwal rutin disimpan sebagai jadwal biasa (satu per tanggal) dengan seriesId yang sama,
+  // jadi kalender, tabel, cetak & deteksi bentrok tetap bekerja seperti biasa.
+  const createRecurringEvents = async (common) => {
+    if (!repeatUntil || repeatUntil < eventDate) {
+      alert('Isi "Sampai tanggal" untuk jadwal rutin (tidak boleh sebelum tanggal mulai).');
+      return;
+    }
+    const dates = buildRecurrenceDates(eventDate, repeatUntil, repeatFreq);
+    const conflicts = dates.filter(d => checkConflict(d, eventStartTime, eventEndTime, eventRoom));
+    const freeDates = dates.filter(d => !conflicts.includes(d));
+    if (freeDates.length === 0) {
+      setConflictWarning(`⚠️ Semua tanggal bentrok: ruangan "${eventRoom}" sudah dipakai pada jam tersebut.`);
+      return;
+    }
+    if (conflicts.length > 0 && confirmedSkipKey !== currentRepeatKey) {
+      setConfirmedSkipKey(currentRepeatKey);
+      setConflictWarning(`⚠️ ${conflicts.length} tanggal bentrok (ruangan "${eventRoom}" sudah dipakai): ${conflicts.map(formatDateID).join('; ')}. Tekan tombol simpan sekali lagi untuk tetap menyimpan dan MELEWATI tanggal tersebut.`);
+      return;
+    }
+    const seriesId = doc(collection(db, "events")).id;
+    const recurrence = { freq: repeatFreq, until: repeatUntil };
+    const results = await Promise.allSettled(freeDates.map(date => {
+      const data = { ...common, date, flyer: null, seriesId, recurrence };
+      return addDoc(collection(db, "events"), { ...data, createdAt: common.updatedAt }).then(ref => ({ id: ref.id, ...data }));
+    }));
+    const created = sortEvents(results.filter(r => r.status === 'fulfilled').map(r => r.value));
+    if (created.length === 0) {
+      alert('Gagal menyimpan jadwal rutin: ' + (results[0]?.reason?.message || 'silakan coba lagi.'));
+      return;
+    }
+    setEvents(prev => sortEvents([...prev, ...created]));
+    notifyEventChange(created[0], false, `${describeRecurrence(repeatFreq, eventDate)}, ${formatDateID(created[0].date)} s/d ${formatDateID(created[created.length - 1].date)} (${created.length} jadwal)`);
+    const failed = results.length - created.length;
+    alert(`${created.length} jadwal rutin tersimpan.` +
+      (conflicts.length ? ` ${conflicts.length} tanggal dilewati karena bentrok.` : '') +
+      (failed ? ` ${failed} gagal disimpan, silakan cek kembali.` : ''));
+    closeEventForm();
+  };
+
+  // Edit "jadwal ini & berikutnya" dalam satu seri: tanggal masing-masing tetap, data lain ikut berubah.
+  const updateSeriesFromHere = async (original, common) => {
+    const targets = events.filter(ev => ev.seriesId === original.seriesId && ev.date >= original.date);
+    const targetIds = targets.map(t => t.id);
+    const conflicts = targets.filter(t => checkConflict(t.date, eventStartTime, eventEndTime, eventRoom, targetIds));
+    if (conflicts.length > 0) {
+      setConflictWarning(`⚠️ ${conflicts.length} jadwal dalam seri ini akan bentrok di ruangan "${eventRoom}": ${conflicts.map(c => formatDateID(c.date)).join('; ')}. Ubah jam/ruangan, atau pilih "Jadwal ini saja".`);
+      return;
+    }
+    const patch = {
+      title: common.title,
+      startTime: common.startTime,
+      endTime: common.endTime,
+      room: common.room,
+      speaker: common.speaker,
+      description: common.description,
+      updatedAt: common.updatedAt
+    };
+    const results = await Promise.allSettled(targets.map(t =>
+      updateDoc(doc(db, "events", t.id), t.id === original.id ? { ...patch, flyer: eventFlyer } : patch)));
+    const okIds = new Set(targets.filter((_, i) => results[i].status === 'fulfilled').map(t => t.id));
+    if (okIds.size === 0) {
+      alert('Gagal menyimpan perubahan: ' + (results[0]?.reason?.message || 'silakan coba lagi.'));
+      return;
+    }
+    setEvents(prev => sortEvents(prev.map(ev => okIds.has(ev.id)
+      ? { ...ev, ...patch, ...(ev.id === original.id ? { flyer: eventFlyer } : {}) }
+      : ev)));
+    notifyEventChange({ ...original, ...patch, flyer: eventFlyer }, true, `Berlaku untuk ${okIds.size} jadwal rutin mulai ${formatDateID(original.date)}`);
+    if (okIds.size < targets.length) alert(`${targets.length - okIds.size} jadwal gagal diubah, silakan cek kembali.`);
+    closeEventForm();
   };
 
   const openEditModal = (ev) => {
@@ -482,8 +616,13 @@ export default function App() {
     setEventStartTime(ev.startTime);
     setEventEndTime(ev.endTime);
     setEventRoom(ev.room);
+    setEventSpeaker(ev.speaker || '');
     setEventDesc(ev.description || '');
     setEventFlyer(ev.flyer || null);
+    setRepeatFreq('none');
+    setEditScope('single');
+    setConfirmedSkipKey('');
+    setConflictWarning('');
     setIsEventModalOpen(true);
   };
 
@@ -493,24 +632,39 @@ export default function App() {
     setEventDate('');
     setEventStartTime('09:00');
     setEventEndTime('11:00');
+    setEventRoom(prev => (rooms.includes(prev) ? prev : rooms[0]));
+    setEventSpeaker('');
     setEventDesc('');
     setEventFlyer(null);
+    setRepeatFreq('none');
+    setRepeatUntil('');
+    setConfirmedSkipKey('');
+    setEditScope('single');
     setConflictWarning('');
   };
 
-  const handleDeleteEvent = async (id, eventDept) => {
-    if (user.role !== 'admin' && user.department !== eventDept) {
+  const handleRepeatFreqChange = (freq) => {
+    setRepeatFreq(freq);
+    if (freq !== 'none' && !repeatUntil && eventDate) setRepeatUntil(addMonthsStr(eventDate, 3));
+  };
+
+  const handleDeleteEvent = (ev) => {
+    if (user.role !== 'admin' && user.department !== ev.department) {
       alert('Akses Ditolak: Anda hanya boleh menghapus jadwal milik Badan Pelayan Anda sendiri.');
       return;
     }
-    if (window.confirm('Yakin ingin menghapus jadwal kegiatan ini?')) {
-      try {
-        await deleteDoc(doc(db, "events", id));
-        setEvents(events.filter(ev => ev.id !== id));
-      } catch (e) {
-        setEvents(events.filter(ev => ev.id !== id));
-      }
+    if (ev.seriesId && events.some(x => x.seriesId === ev.seriesId && x.id !== ev.id && x.date >= ev.date)) {
+      setSeriesDeleteTarget(ev); // tanya: hapus satu tanggal atau seri berikutnya
+      return;
     }
+    if (window.confirm('Yakin ingin menghapus jadwal kegiatan ini?')) deleteEvents([ev]);
+  };
+
+  const deleteEvents = async (list) => {
+    const results = await Promise.allSettled(list.map(x => deleteDoc(doc(db, "events", x.id))));
+    const okIds = new Set(list.filter((_, i) => results[i].status === 'fulfilled').map(x => x.id));
+    setEvents(prev => prev.filter(x => !okIds.has(x.id)));
+    if (okIds.size < list.length) alert(`${list.length - okIds.size} jadwal gagal dihapus, silakan coba lagi.`);
   };
 
   const openEditAccount = (acc) => {
@@ -597,6 +751,125 @@ export default function App() {
     setRegisteredAccounts(registeredAccounts.filter(a => a.id !== acc.id));
   };
 
+  // ===== Pengaturan Badan Pelayan & Ruangan (Firestore: settings/general) =====
+  const saveSettings = async (patch) => {
+    try {
+      await setDoc(doc(db, "settings", "general"), patch, { merge: true });
+      return true;
+    } catch (e) {
+      alert('Gagal menyimpan ke database: ' + e.message + '\nPastikan Firestore Rules terbaru sudah dipublish.');
+      return false;
+    }
+  };
+
+  const handleAddDepartment = async () => {
+    const name = newDeptInput.trim();
+    if (!name || departments.includes(name)) return;
+    const next = [...departments, name];
+    if (await saveSettings({ departments: next })) { setDepartments(next); setNewDeptInput(''); }
+  };
+
+  // Ganti nama ikut memperbarui akun & jadwal yang memakai nama lama, supaya PIC-nya tetap bisa login.
+  const handleRenameDepartment = async (idx) => {
+    const oldName = departments[idx];
+    const newName = editDeptValue.trim();
+    if (!newName || newName === oldName) { setEditingDeptIdx(null); return; }
+    if (departments.includes(newName)) { alert('Nama Badan Pelayan tersebut sudah ada.'); return; }
+    const next = departments.map((d, i) => (i === idx ? newName : d));
+    if (!(await saveSettings({ departments: next }))) return;
+    setDepartments(next);
+    setEditingDeptIdx(null);
+    const res = await Promise.allSettled([
+      ...registeredAccounts.filter(a => a.department === oldName).map(a => updateDoc(doc(db, "users", a.id), { department: newName })),
+      ...events.filter(ev => ev.department === oldName).map(ev => updateDoc(doc(db, "events", ev.id), { department: newName })),
+    ]);
+    setRegisteredAccounts(prev => prev.map(a => (a.department === oldName ? { ...a, department: newName } : a)));
+    setEvents(prev => prev.map(ev => (ev.department === oldName ? { ...ev, department: newName } : ev)));
+    const failed = res.filter(r => r.status === 'rejected').length;
+    if (failed) alert(`${failed} data akun/jadwal gagal ikut diperbarui, silakan cek kembali.`);
+  };
+
+  const handleDeleteDepartment = async (idx) => {
+    const name = departments[idx];
+    const count = registeredAccounts.filter(a => a.department === name).length;
+    if (count > 0) { alert(`Tidak bisa dihapus: masih ada ${count} akun PIC di "${name}". Pindahkan dulu lewat Kelola Akun.`); return; }
+    if (!window.confirm(`Hapus "${name}" dari daftar Badan Pelayan?`)) return;
+    const next = departments.filter((_, i) => i !== idx);
+    if (await saveSettings({ departments: next })) setDepartments(next);
+  };
+
+  const handleAddRoom = async () => {
+    const name = newRoomInput.trim();
+    if (!name || rooms.includes(name)) return;
+    const next = [...rooms, name];
+    if (await saveSettings({ rooms: next })) { setRooms(next); setNewRoomInput(''); }
+  };
+
+  const handleRenameRoom = async (idx) => {
+    const oldName = rooms[idx];
+    const newName = editRoomValue.trim();
+    if (!newName || newName === oldName) { setEditingRoomIdx(null); return; }
+    if (rooms.includes(newName)) { alert('Nama ruangan tersebut sudah ada.'); return; }
+    const next = rooms.map((r, i) => (i === idx ? newName : r));
+    if (!(await saveSettings({ rooms: next }))) return;
+    setRooms(next);
+    setEditingRoomIdx(null);
+    const res = await Promise.allSettled(events.filter(ev => ev.room === oldName).map(ev => updateDoc(doc(db, "events", ev.id), { room: newName })));
+    setEvents(prev => prev.map(ev => (ev.room === oldName ? { ...ev, room: newName } : ev)));
+    const failed = res.filter(r => r.status === 'rejected').length;
+    if (failed) alert(`${failed} jadwal gagal ikut diperbarui, silakan cek kembali.`);
+  };
+
+  const handleDeleteRoom = async (idx) => {
+    const name = rooms[idx];
+    if (!window.confirm(`Hapus ruangan "${name}" dari daftar? Jadwal lama yang memakai ruangan ini tetap tersimpan.`)) return;
+    const next = rooms.filter((_, i) => i !== idx);
+    if (await saveSettings({ rooms: next })) setRooms(next);
+  };
+
+  // ===== Nilai turunan untuk form jadwal rutin =====
+  const currentRepeatKey = [eventDate, repeatUntil, repeatFreq, eventStartTime, eventEndTime, eventRoom].join('|');
+  const repeatPreview = (!editingEventId && repeatFreq !== 'none' && eventDate && repeatUntil && repeatUntil >= eventDate)
+    ? buildRecurrenceDates(eventDate, repeatUntil, repeatFreq)
+    : null;
+  const editingEvent = editingEventId ? events.find(ev => ev.id === editingEventId) : null;
+  const editingSeriesCount = editingEvent?.seriesId
+    ? events.filter(ev => ev.seriesId === editingEvent.seriesId && ev.date >= editingEvent.date).length
+    : 0;
+
+  // ===== Agenda Sepekan (format warta cetak) =====
+  const agendaWeek = getWeekRange(agendaDate);
+  const agendaGroups = groupWeekEvents(events, agendaWeek.start, agendaWeek.end);
+  const agendaHtml = buildAgendaHtml(agendaGroups);
+
+  const handleCopyAgenda = async () => {
+    const text = buildAgendaText(agendaGroups);
+    try {
+      if (window.ClipboardItem && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new window.ClipboardItem({
+          'text/html': new Blob([agendaHtml], { type: 'text/html' }),
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+        })]);
+      } else {
+        const box = document.createElement('div');
+        box.innerHTML = agendaHtml;
+        box.style.cssText = 'position:fixed;left:-9999px;top:0;';
+        document.body.appendChild(box);
+        const range = document.createRange();
+        range.selectNodeContents(box);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand('copy');
+        sel.removeAllRanges();
+        box.remove();
+      }
+      alert('Agenda sepekan sudah disalin. Buka dokumen warta (Word / Google Docs), lalu Tempel (Paste).');
+    } catch {
+      alert('Gagal menyalin otomatis. Silakan gunakan tombol "Cetak / PDF".');
+    }
+  };
+
   const isAdmin = user && user.role === 'admin';
 
   // Kalender: jika belum pilih tanggal tertentu, kegiatan yang sudah "Selesai" disembunyikan.
@@ -622,6 +895,10 @@ export default function App() {
     const matchDept = filterDept === 'Semua' || ev.department === filterDept;
     return matchDept && isEventPast(ev.date, ev.endTime);
   }).length;
+
+  const tableEmptyText = hiddenPastTableCount > 0
+    ? `Tidak ada kegiatan mendatang. (${hiddenPastTableCount} kegiatan selesai disembunyikan, pilih rentang tanggal untuk melihat)`
+    : 'Belum ada data jadwal.';
 
   const handlePrint = () => {
     window.print();
@@ -668,6 +945,7 @@ export default function App() {
 
     const blanks = Array.from({ length: firstDay });
     const days = Array.from({ length: daysInMonth });
+    const today = todayStr();
 
     return (
       <div className="bg-white rounded-3xl p-6 shadow-md border border-blue-100 mb-8 print:hidden">
@@ -702,12 +980,13 @@ export default function App() {
             const dayEvents = events.filter(e => e.date === dateStr);
             const hasEvent = dayEvents.length > 0;
             const isSelected = selectedDate === dateStr;
+            const isToday = dateStr === today;
 
             return (
               <div 
                 key={dateNum} 
                 onClick={() => setSelectedDate(isSelected ? null : dateStr)}
-                className={`relative flex flex-col items-center justify-center p-3 md:p-4 rounded-2xl border-2 transition cursor-pointer
+                className={`relative flex flex-col items-center justify-center p-3 md:p-4 rounded-2xl border-2 transition cursor-pointer ${isToday ? 'ring-2 ring-amber-400 ring-offset-1' : ''}
                   ${isSelected ? 'border-blue-600 bg-blue-100 shadow-inner' : 
                     hasEvent ? 'border-blue-200 bg-blue-50/70 hover:border-blue-400' : 
                     'border-transparent hover:bg-slate-100'}`}
@@ -731,6 +1010,7 @@ export default function App() {
         <div className="mt-6 flex flex-wrap gap-4 justify-end text-xs font-semibold text-slate-500">
           <span className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 rounded-full bg-blue-400"></div> Ada Kegiatan</span>
           <span className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 rounded-full bg-red-500"></div> Hari Libur / Minggu</span>
+          <span className="flex items-center gap-1.5"><div className="w-2.5 h-2.5 rounded-full ring-2 ring-amber-400"></div> Hari Ini</span>
         </div>
       </div>
     );
@@ -740,11 +1020,11 @@ export default function App() {
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50/50 to-indigo-50/30 text-slate-800 font-sans pb-16">
       
       {/* HEADER UTAMA */}
-      <header className="bg-gradient-to-r from-blue-900 via-blue-800 to-indigo-900 text-white shadow-xl sticky top-0 z-30 border-b-4 border-blue-600 print:hidden">
-        <div className="max-w-6xl mx-auto px-6 py-5 flex flex-col md:flex-row justify-between items-center gap-5">
+      <header className="bg-gradient-to-r from-blue-900 via-blue-800 to-indigo-900 text-white shadow-xl md:sticky md:top-0 z-30 border-b-4 border-blue-600 print:hidden">
+        <div className="max-w-6xl mx-auto px-4 py-3 md:px-6 md:py-5 flex flex-col md:flex-row justify-between items-center gap-3 md:gap-5">
           
           <div className="flex items-center gap-4">
-            <div className="bg-white p-1.5 rounded-xl shadow-lg w-14 h-14 flex items-center justify-center overflow-hidden shrink-0 border-2 border-blue-300/30">
+            <div className="bg-white p-1.5 rounded-xl shadow-lg w-11 h-11 md:w-14 md:h-14 flex items-center justify-center overflow-hidden shrink-0 border-2 border-blue-300/30">
               <img 
                 src="/Logo GKI-Hitam.png" 
                 alt="Logo GKI Camar" 
@@ -757,7 +1037,7 @@ export default function App() {
               <CalendarDays className="w-8 h-8 text-blue-800 hidden" />
             </div>
             <div>
-              <h1 className="text-2xl md:text-3xl font-black text-white">
+              <h1 className="text-xl md:text-3xl font-black text-white">
                 KALENDER GKI CAMAR
               </h1>
             </div>
@@ -818,6 +1098,13 @@ export default function App() {
             className={`pb-4 flex items-center gap-2.5 border-b-4 transition whitespace-nowrap px-2 ${view === 'kanban' ? 'border-blue-700 text-blue-900' : 'border-transparent text-slate-500 hover:text-blue-800'}`}
           >
             <LayoutDashboard className="w-5 h-5" /> Tabel Kegiatan
+          </button>
+
+          <button
+            onClick={() => setView('agenda')}
+            className={`pb-4 flex items-center gap-2.5 border-b-4 transition whitespace-nowrap px-2 ${view === 'agenda' ? 'border-blue-700 text-blue-900' : 'border-transparent text-slate-500 hover:text-blue-800'}`}
+          >
+            <Newspaper className="w-5 h-5" /> Agenda Sepekan
           </button>
 
           {isAdmin && (
@@ -930,7 +1217,7 @@ export default function App() {
                                   <Edit2 className="w-4 h-4" />
                                 </button>
                                 <button 
-                                  onClick={() => handleDeleteEvent(ev.id, ev.department)}
+                                  onClick={() => handleDeleteEvent(ev)}
                                   className="text-slate-400 hover:text-white bg-slate-50 hover:bg-rose-500 p-2 rounded-xl transition shadow-sm"
                                   title="Hapus Jadwal"
                                 >
@@ -944,6 +1231,11 @@ export default function App() {
                         <h3 className={`font-black text-lg mb-4 leading-tight ${past ? 'text-slate-500' : 'text-blue-950 drop-shadow-sm'}`}>
                           {ev.title}
                         </h3>
+                        {ev.seriesId && (
+                          <p className="-mt-2 mb-4 text-xs font-bold text-indigo-700 flex items-center gap-1.5">
+                            <Repeat className="w-3.5 h-3.5" /> Jadwal rutin
+                          </p>
+                        )}
                         
                         <div className={`space-y-3 text-sm mb-5 p-4 rounded-2xl border ${past ? 'bg-slate-100/50 border-slate-200 text-slate-500' : 'text-slate-600 bg-slate-50/80 border-slate-100'}`}>
                           <div className="flex items-start gap-3">
@@ -992,35 +1284,39 @@ export default function App() {
         {/* VIEW: TABEL KANBAN / LIST */}
         {view === 'kanban' && (
           <div className="bg-white rounded-3xl shadow-lg border border-blue-100 overflow-hidden">
-            <div className="p-6 border-b-2 border-slate-100 bg-slate-50/50 text-left print:hidden">
-              <div className="flex flex-col lg:flex-row justify-between lg:items-center gap-4">
-                <div className="flex-1">
+            <div className="p-4 md:p-6 border-b-2 border-slate-100 bg-slate-50/50 text-left print:hidden">
+              <div className="flex flex-col gap-4">
+                <div>
                   <h2 className="text-xl font-black text-blue-950 uppercase tracking-wide">Daftar Jadwal Kegiatan GKI Camar</h2>
                   <p className="text-sm text-rose-600 font-semibold mt-1">
                     *Apabila ada kekeliruan dalam jadwal, mohon dapat diberitahukan kepada Majelis Jemaat.
                   </p>
                   {hiddenPastTableCount > 0 && (
                     <p className="text-xs text-slate-400 font-semibold mt-1.5 flex items-center gap-1.5">
-                      <CheckCircle className="w-3.5 h-3.5" />
+                      <CheckCircle className="w-3.5 h-3.5 shrink-0" />
                       {hiddenPastTableCount} kegiatan yang sudah selesai disembunyikan. Pilih rentang tanggal (Dari - S/D) untuk melihatnya.
                     </p>
                   )}
                 </div>
-                
+
                 {/* Header Actions & Filters */}
                 <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-2 bg-white border-2 border-slate-200 rounded-xl px-3 py-1.5">
-                    <span className="text-xs font-bold text-slate-500 uppercase">Dari:</span>
-                    <input type="date" value={filterStartDate} onChange={(e) => setFilterStartDate(e.target.value)} className="text-xs font-bold text-slate-700 focus:outline-none bg-transparent"/>
-                    <span className="text-xs font-bold text-slate-500 uppercase ml-1">S/D:</span>
-                    <input type="date" value={filterEndDate} onChange={(e) => setFilterEndDate(e.target.value)} className="text-xs font-bold text-slate-700 focus:outline-none bg-transparent"/>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 bg-white border-2 border-slate-200 rounded-xl px-3 py-1.5 w-full sm:w-auto">
+                    <label className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-500 uppercase">Dari:</span>
+                      <input type="date" value={filterStartDate} onChange={(e) => setFilterStartDate(e.target.value)} className="text-xs font-bold text-slate-700 focus:outline-none bg-transparent"/>
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-500 uppercase">S/D:</span>
+                      <input type="date" value={filterEndDate} onChange={(e) => setFilterEndDate(e.target.value)} className="text-xs font-bold text-slate-700 focus:outline-none bg-transparent"/>
+                    </label>
                   </div>
 
-                  <div className="relative min-w-[180px]">
+                  <div className="relative min-w-[180px] flex-1 sm:flex-none">
                     <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                       <Filter className="w-4 h-4 text-slate-400" />
                     </div>
-                    <select 
+                    <select
                       value={filterDept}
                       onChange={(e) => setFilterDept(e.target.value)}
                       className="w-full pl-9 pr-4 py-2.5 border-2 border-slate-200 rounded-xl text-sm font-bold text-slate-700 bg-white focus:outline-none focus:border-blue-500 focus:ring-0 cursor-pointer appearance-none"
@@ -1051,7 +1347,7 @@ export default function App() {
                 </div>
               </div>
             </div>
-            
+
             {/* Tampilan Khusus Cetak Mading Header */}
             <div className="hidden print:block text-center p-6 pb-2">
               <h1 className="text-2xl font-black uppercase text-black">Jadwal Kegiatan GKI Camar</h1>
@@ -1060,7 +1356,47 @@ export default function App() {
               ) : null}
             </div>
 
-            <div className="overflow-auto max-h-[65vh] print:max-h-none print:overflow-visible">
+            {/* Tampilan HP: daftar ringkas, karena tabel lebar sulit dibaca di layar kecil */}
+            <div className="md:hidden print:hidden divide-y divide-slate-100">
+              {displayEventsTable.length === 0 ? (
+                <p className="p-8 text-center font-bold text-slate-400 text-sm">{tableEmptyText}</p>
+              ) : displayEventsTable.map((ev) => {
+                const past = isEventPast(ev.date, ev.endTime);
+                const canEdit = isAdmin || (user && user.department === ev.department);
+                return (
+                  <div key={ev.id} className={`p-4 flex gap-3 items-start text-left ${past ? 'bg-slate-50/70 opacity-80' : ''}`}>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-bold text-slate-500">{formatDateID(ev.date)} · <span className="text-blue-600">{ev.startTime} - {ev.endTime} WIB</span></p>
+                      <p className="font-black text-blue-950 text-sm mt-1 leading-snug">
+                        {ev.title}{ev.seriesId && <Repeat className="inline w-3.5 h-3.5 ml-1.5 text-indigo-500 align-[-2px]" />}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5 text-xs">
+                        <span className="bg-blue-100 text-blue-800 px-2 py-0.5 rounded-md font-bold">{ev.department}</span>
+                        <span className="font-semibold text-slate-600">{ev.room}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-1">PIC: <b className="text-slate-600">{ev.pic}</b> · {past ? 'Selesai' : 'Terkonfirmasi'}</p>
+                    </div>
+                    <div className="flex flex-col gap-1.5 shrink-0">
+                      <button onClick={() => { setSelectedEvent(ev); setDetailModalOpen(true); }} className="text-slate-400 hover:text-blue-600 p-2 rounded-xl bg-white border border-slate-200" title="Lihat Detail / Flyer">
+                        <Eye className="w-4 h-4" />
+                      </button>
+                      {canEdit && (
+                        <button onClick={() => openEditModal(ev)} className="text-slate-400 hover:text-blue-600 p-2 rounded-xl bg-white border border-slate-200" title="Edit">
+                          <Edit2 className="w-4 h-4" />
+                        </button>
+                      )}
+                      {canEdit && (
+                        <button onClick={() => handleDeleteEvent(ev)} className="text-slate-400 hover:text-rose-600 p-2 rounded-xl bg-white border border-slate-200" title="Hapus">
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="hidden md:block print:block overflow-auto max-h-[65vh] print:max-h-none print:overflow-visible">
               <table className="w-full text-left text-sm border-collapse">
                 <thead className="bg-slate-100 text-slate-600 uppercase font-black tracking-wider border-b-2 border-slate-200 sticky top-0 z-10 print:bg-white print:text-black print:border-b-4 print:border-black print:static">
                   <tr>
@@ -1076,9 +1412,7 @@ export default function App() {
                   {displayEventsTable.length === 0 ? (
                     <tr>
                       <td colSpan="6" className="p-10 text-center font-bold text-slate-400 text-base print:text-black">
-                        {hiddenPastTableCount > 0
-                          ? `Tidak ada kegiatan mendatang. (${hiddenPastTableCount} kegiatan selesai disembunyikan, pilih rentang tanggal untuk melihat)`
-                          : 'Belum ada data jadwal.'}
+                        {tableEmptyText}
                       </td>
                     </tr>
                   ) : (
@@ -1090,7 +1424,9 @@ export default function App() {
                             {formatDateID(ev.date)}<br/>
                             <span className="text-blue-600 font-semibold print:text-gray-800">{ev.startTime} - {ev.endTime} WIB</span>
                           </td>
-                          <td className="p-2.5 font-black text-blue-950 text-sm print:text-black">{ev.title}</td>
+                          <td className="p-2.5 font-black text-blue-950 text-sm print:text-black">
+                            {ev.title}{ev.seriesId && <Repeat className="inline w-3.5 h-3.5 ml-1.5 text-indigo-500 align-[-2px] print:hidden" />}
+                          </td>
                           <td className="p-2.5"><span className="bg-blue-100 text-blue-800 px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap print:bg-transparent print:border print:border-black print:text-black">{ev.department}</span></td>
                           <td className="p-2.5 font-bold text-slate-700 print:text-black">{ev.room}</td>
                           <td className="p-2.5">
@@ -1103,7 +1439,7 @@ export default function App() {
                           </td>
                           <td className="p-2.5 text-right whitespace-nowrap print:hidden">
                             <div className="flex justify-end gap-1.5">
-                              <button 
+                              <button
                                 onClick={() => { setSelectedEvent(ev); setDetailModalOpen(true); }}
                                 className="text-slate-400 hover:text-blue-600 hover:bg-blue-100 p-2 rounded-xl transition shadow-sm bg-white border border-slate-200"
                                 title="Lihat Detail / Flyer"
@@ -1112,15 +1448,15 @@ export default function App() {
                               </button>
                               {(isAdmin || (user && user.department === ev.department)) && (
                                 <>
-                                  <button 
+                                  <button
                                     onClick={() => openEditModal(ev)}
                                     className="text-slate-400 hover:text-blue-600 hover:bg-blue-100 p-2 rounded-xl transition shadow-sm bg-white border border-slate-200"
                                     title="Edit"
                                   >
                                     <Edit2 className="w-4 h-4" />
                                   </button>
-                                  <button 
-                                    onClick={() => handleDeleteEvent(ev.id, ev.department)}
+                                  <button
+                                    onClick={() => handleDeleteEvent(ev)}
                                     className="text-slate-400 hover:text-rose-600 hover:bg-rose-100 p-2 rounded-xl transition shadow-sm bg-white border border-slate-200"
                                     title="Hapus"
                                   >
@@ -1140,33 +1476,74 @@ export default function App() {
           </div>
         )}
 
+        {/* VIEW: AGENDA SEPEKAN (format warta cetak) */}
+        {view === 'agenda' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-3xl shadow-md border border-blue-100 p-4 md:p-6 text-left print:hidden">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-xl font-black text-blue-950 uppercase tracking-wide">Agenda Sepekan (Format Warta)</h2>
+                  <p className="text-sm text-slate-500 font-semibold mt-1">
+                    {formatDateID(agendaWeek.start)} – {formatDateID(agendaWeek.end)} · {agendaGroups.reduce((n, g) => n + g.events.length, 0)} kegiatan
+                  </p>
+                  <p className="text-xs text-slate-400 font-medium mt-1">Kolom Pembicara/Koordinator diambil dari isian jadwal; jika kosong memakai nama Badan Pelayan.</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button onClick={() => setAgendaDate(addDaysStr(agendaWeek.start, -7))} className="p-2.5 bg-slate-50 hover:bg-blue-600 hover:text-white rounded-xl text-slate-600 transition border border-slate-200" title="Pekan sebelumnya">
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <input
+                    type="date"
+                    value={agendaDate}
+                    onChange={(e) => e.target.value && setAgendaDate(e.target.value)}
+                    className="border-2 border-slate-200 rounded-xl px-3 py-2 text-sm font-bold text-slate-700 focus:outline-none focus:border-blue-500"
+                  />
+                  <button onClick={() => setAgendaDate(addDaysStr(agendaWeek.start, 7))} className="p-2.5 bg-slate-50 hover:bg-blue-600 hover:text-white rounded-xl text-slate-600 transition border border-slate-200" title="Pekan berikutnya">
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={handleCopyAgenda}
+                    disabled={agendaGroups.length === 0}
+                    className="flex items-center gap-2 bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow-md transition"
+                  >
+                    <Copy className="w-4 h-4" /> Salin ke Word
+                  </button>
+                  <button onClick={handlePrint} className="flex items-center gap-2 bg-slate-800 hover:bg-slate-900 text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow-md transition">
+                    <Printer className="w-4 h-4" /> Cetak / PDF
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div className="bg-white rounded-3xl shadow-md border border-blue-100 p-3 md:p-8 overflow-x-auto print:shadow-none print:border-0 print:p-0 print:rounded-none">
+              {agendaGroups.length === 0 ? (
+                <p className="text-center text-slate-400 font-bold py-12">Belum ada kegiatan pada pekan ini.</p>
+              ) : (
+                <div className="min-w-[560px]" dangerouslySetInnerHTML={{ __html: agendaHtml }} />
+              )}
+            </div>
+          </div>
+        )}
+
         {/* VIEW: SETTINGS (ADMIN ONLY) */}
         {view === 'settings' && isAdmin && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8 print:hidden">
             {/* Kelola Badan Pelayan */}
-            <div className="bg-white rounded-3xl shadow-md border border-blue-100 p-8 text-left">
+            <div className="bg-white rounded-3xl shadow-md border border-blue-100 p-6 md:p-8 text-left">
               <h2 className="text-lg font-black text-blue-950 mb-6 flex items-center gap-3 uppercase tracking-wide">
                 <Users className="w-6 h-6 text-blue-600" /> Kelola Badan Pelayan
               </h2>
               <div className="space-y-3 mb-6 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
                 {departments.map((dept, idx) => (
-                  <div key={idx} className="flex justify-between items-center bg-slate-50 px-4 py-3 rounded-2xl text-sm border border-slate-200/60">
+                  <div key={dept} className="flex justify-between items-center bg-slate-50 px-4 py-3 rounded-2xl text-sm border border-slate-200/60">
                     {editingDeptIdx === idx ? (
                       <div className="flex items-center gap-2 w-full">
-                        <input 
-                          type="text" 
+                        <input
+                          type="text"
                           value={editDeptValue}
                           onChange={(e) => setEditDeptValue(e.target.value)}
-                          className="flex-1 border-2 border-blue-300 rounded-xl p-2 text-sm font-bold text-slate-800 focus:outline-none focus:border-blue-600"
+                          className="flex-1 min-w-0 border-2 border-blue-300 rounded-xl p-2 text-sm font-bold text-slate-800 focus:outline-none focus:border-blue-600"
                         />
-                        <button onClick={() => {
-                          if (editDeptValue.trim()) {
-                            const newDepts = [...departments];
-                            newDepts[idx] = editDeptValue.trim();
-                            setDepartments(newDepts);
-                            setEditingDeptIdx(null);
-                          }
-                        }} className="text-white bg-blue-600 hover:bg-blue-700 p-2 rounded-xl shadow-sm"><Check className="w-4 h-4" /></button>
+                        <button onClick={() => handleRenameDepartment(idx)} className="text-white bg-blue-600 hover:bg-blue-700 p-2 rounded-xl shadow-sm"><Check className="w-4 h-4" /></button>
                         <button onClick={() => setEditingDeptIdx(null)} className="text-slate-500 bg-slate-200 hover:bg-slate-300 p-2 rounded-xl shadow-sm"><X className="w-4 h-4" /></button>
                       </div>
                     ) : (
@@ -1177,7 +1554,7 @@ export default function App() {
                             <button onClick={() => { setEditingDeptIdx(idx); setEditDeptValue(dept); }} className="text-slate-400 hover:text-blue-600 p-1.5 transition" title="Edit">
                               <Edit2 className="w-4 h-4" />
                             </button>
-                            <button onClick={() => setDepartments(departments.filter((_, i) => i !== idx))} className="text-slate-400 hover:text-rose-600 p-1.5 transition" title="Hapus">
+                            <button onClick={() => handleDeleteDepartment(idx)} className="text-slate-400 hover:text-rose-600 p-1.5 transition" title="Hapus">
                               <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
@@ -1188,89 +1565,70 @@ export default function App() {
                 ))}
               </div>
               <div className="flex gap-3">
-                <input 
-                  type="text" 
-                  placeholder="Ketik Nama Baru..." 
+                <input
+                  type="text"
+                  placeholder="Ketik Nama Baru..."
                   value={newDeptInput}
                   onChange={(e) => setNewDeptInput(e.target.value)}
-                  className="flex-1 border-2 border-slate-200 rounded-xl px-4 py-3 text-sm font-semibold focus:outline-none focus:border-blue-500"
+                  className="flex-1 min-w-0 border-2 border-slate-200 rounded-xl px-4 py-3 text-sm font-semibold focus:outline-none focus:border-blue-500"
                 />
-                <button 
-                  onClick={() => {
-                    if(newDeptInput.trim() && !departments.includes(newDeptInput.trim())) {
-                      setDepartments([...departments, newDeptInput.trim()]);
-                      setNewDeptInput('');
-                    }
-                  }}
-                  className="bg-blue-700 text-white px-6 py-3 rounded-xl text-sm font-bold hover:bg-blue-800 transition shadow-lg"
-                >
+                <button onClick={handleAddDepartment} className="bg-blue-700 text-white px-6 py-3 rounded-xl text-sm font-bold hover:bg-blue-800 transition shadow-lg">
                   Tambah
                 </button>
               </div>
+              <p className="text-xs text-slate-400 mt-3 font-medium">*Tersimpan untuk semua pengguna. Mengganti nama juga memperbarui akun & jadwal yang terkait.</p>
             </div>
 
             {/* Kelola Ruangan */}
-            <div className="bg-white rounded-3xl shadow-md border border-blue-100 p-8 text-left">
+            <div className="bg-white rounded-3xl shadow-md border border-blue-100 p-6 md:p-8 text-left">
               <h2 className="text-lg font-black text-blue-950 mb-6 flex items-center gap-3 uppercase tracking-wide">
                 <MapPin className="w-6 h-6 text-blue-600" /> Kelola Ruangan
               </h2>
               <div className="space-y-3 mb-6 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
                 {rooms.map((room, idx) => (
-                  <div key={idx} className="flex justify-between items-center bg-slate-50 px-4 py-3 rounded-2xl text-sm border border-slate-200/60">
+                  <div key={room} className="flex justify-between items-center bg-slate-50 px-4 py-3 rounded-2xl text-sm border border-slate-200/60">
                     {editingRoomIdx === idx ? (
                       <div className="flex items-center gap-2 w-full">
-                        <input 
-                          type="text" 
+                        <input
+                          type="text"
                           value={editRoomValue}
                           onChange={(e) => setEditRoomValue(e.target.value)}
-                          className="flex-1 border-2 border-blue-300 rounded-xl p-2 text-sm font-bold text-slate-800 focus:outline-none focus:border-blue-600"
+                          className="flex-1 min-w-0 border-2 border-blue-300 rounded-xl p-2 text-sm font-bold text-slate-800 focus:outline-none focus:border-blue-600"
                         />
-                        <button onClick={() => {
-                          if (editRoomValue.trim()) {
-                            const newRooms = [...rooms];
-                            newRooms[idx] = editRoomValue.trim();
-                            setRooms(newRooms);
-                            setEditingRoomIdx(null);
-                          }
-                        }} className="text-white bg-blue-600 hover:bg-blue-700 p-2 rounded-xl shadow-sm"><Check className="w-4 h-4" /></button>
+                        <button onClick={() => handleRenameRoom(idx)} className="text-white bg-blue-600 hover:bg-blue-700 p-2 rounded-xl shadow-sm"><Check className="w-4 h-4" /></button>
                         <button onClick={() => setEditingRoomIdx(null)} className="text-slate-500 bg-slate-200 hover:bg-slate-300 p-2 rounded-xl shadow-sm"><X className="w-4 h-4" /></button>
                       </div>
                     ) : (
                       <>
                         <span className="font-bold text-slate-700">{room}</span>
-                        <div className="flex gap-2">
-                          <button onClick={() => { setEditingRoomIdx(idx); setEditRoomValue(room); }} className="text-slate-400 hover:text-blue-600 p-1.5 transition" title="Edit">
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                          <button onClick={() => setRooms(rooms.filter((_, i) => i !== idx))} className="text-slate-400 hover:text-rose-600 p-1.5 transition" title="Hapus">
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
+                        {room !== "Di luar gereja" && (
+                          <div className="flex gap-2">
+                            <button onClick={() => { setEditingRoomIdx(idx); setEditRoomValue(room); }} className="text-slate-400 hover:text-blue-600 p-1.5 transition" title="Edit">
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button onClick={() => handleDeleteRoom(idx)} className="text-slate-400 hover:text-rose-600 p-1.5 transition" title="Hapus">
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        )}
                       </>
                     )}
                   </div>
                 ))}
               </div>
               <div className="flex gap-3">
-                <input 
-                  type="text" 
-                  placeholder="Ketik Ruangan Baru..." 
+                <input
+                  type="text"
+                  placeholder="Ketik Ruangan Baru..."
                   value={newRoomInput}
                   onChange={(e) => setNewRoomInput(e.target.value)}
-                  className="flex-1 border-2 border-slate-200 rounded-xl px-4 py-3 text-sm font-semibold focus:outline-none focus:border-blue-500"
+                  className="flex-1 min-w-0 border-2 border-slate-200 rounded-xl px-4 py-3 text-sm font-semibold focus:outline-none focus:border-blue-500"
                 />
-                <button 
-                  onClick={() => {
-                    if(newRoomInput.trim() && !rooms.includes(newRoomInput.trim())) {
-                      setRooms([...rooms, newRoomInput.trim()]);
-                      setNewRoomInput('');
-                    }
-                  }}
-                  className="bg-blue-700 text-white px-6 py-3 rounded-xl text-sm font-bold hover:bg-blue-800 transition shadow-lg"
-                >
+                <button onClick={handleAddRoom} className="bg-blue-700 text-white px-6 py-3 rounded-xl text-sm font-bold hover:bg-blue-800 transition shadow-lg">
                   Tambah
                 </button>
               </div>
+              <p className="text-xs text-slate-400 mt-3 font-medium">*Tersimpan untuk semua pengguna. Mengganti nama juga memperbarui akun & jadwal yang terkait.</p>
             </div>
 
             {/* Kelola Akun (PIC) - Khusus Majelis Jemaat */}
@@ -1380,7 +1738,7 @@ export default function App() {
                                     className="text-slate-400 hover:text-amber-600 hover:bg-amber-100 p-2 rounded-xl transition shadow-sm bg-white border border-slate-200"
                                     title="Kirim Email Reset Password"
                                   >
-                                    <Shield className="w-4 h-4" />
+                                    <KeyRound className="w-4 h-4" />
                                   </button>
                                   <button
                                     onClick={() => openEditAccount(acc)}
@@ -1572,7 +1930,8 @@ export default function App() {
                   <input 
                     type="date" 
                     value={eventDate}
-                    onChange={(e) => setEventDate(e.target.value)}
+                    onChange={(e) => { setEventDate(e.target.value); if (repeatFreq !== 'none' && !repeatUntil && e.target.value) setRepeatUntil(addMonthsStr(e.target.value, 3)); }}
+                    disabled={!!editingEventId && editScope === 'series'}
                     className="w-full border-2 border-slate-200 rounded-2xl p-3.5 text-sm focus:border-blue-600 focus:outline-none bg-slate-50/50 font-bold text-slate-700"
                     required
                   />
@@ -1614,25 +1973,106 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Upload Flyer/Poster */}
               <div>
-                <label className="block text-xs font-black text-slate-500 mb-2 uppercase tracking-wider">Upload Flyer / Poster (Opsional)</label>
-                <div className="flex items-center gap-4">
-                  <label className="flex items-center gap-2 bg-blue-50 text-blue-700 border-2 border-blue-200 px-4 py-3 rounded-xl cursor-pointer hover:bg-blue-100 transition font-bold text-sm">
-                    <ImageIcon className="w-4 h-4" /> Pilih Gambar...
-                    <input type="file" accept="image/*" onChange={handleFlyerUpload} className="hidden" />
-                  </label>
-                  {eventFlyer && (
-                    <div className="flex items-center gap-2">
-                      <div className="w-12 h-12 rounded-lg overflow-hidden border-2 border-slate-200">
-                        <img src={eventFlyer} alt="Flyer Preview" className="w-full h-full object-cover" />
-                      </div>
-                      <button type="button" onClick={() => setEventFlyer(null)} className="text-rose-500 text-xs font-bold hover:underline">Hapus</button>
-                    </div>
+                <label className="block text-xs font-black text-slate-500 mb-2 uppercase tracking-wider">Pembicara / Koordinator / Pendamping (Opsional)</label>
+                <input
+                  type="text"
+                  placeholder="Contoh: Pdt. ... / Pengurus Wil 2"
+                  value={eventSpeaker}
+                  onChange={(e) => setEventSpeaker(e.target.value)}
+                  className="w-full border-2 border-slate-200 rounded-2xl p-3.5 text-sm focus:border-blue-600 focus:outline-none bg-slate-50/50 font-bold text-slate-700"
+                />
+                <p className="text-xs text-slate-400 mt-2 font-medium">*Untuk kolom Pembicara/Koordinator di Agenda Sepekan (warta). Kosong = nama Badan Pelayan.</p>
+              </div>
+
+              {/* Jadwal berulang (hanya saat membuat jadwal baru) */}
+              {!editingEventId && (
+                <div className="bg-indigo-50/50 border-2 border-indigo-100 rounded-2xl p-4 space-y-3">
+                  <p className="flex items-center gap-2 text-xs font-black text-indigo-900 uppercase tracking-wider">
+                    <Repeat className="w-4 h-4" /> Ulangi Jadwal (Opsional)
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <select
+                      value={repeatFreq}
+                      onChange={(e) => handleRepeatFreqChange(e.target.value)}
+                      className="w-full border-2 border-slate-200 rounded-xl p-3 text-sm font-bold text-slate-700 bg-white focus:border-blue-600 focus:outline-none"
+                    >
+                      <option value="none">Tidak berulang (sekali saja)</option>
+                      <option value="weekly">Setiap minggu</option>
+                      <option value="biweekly">Setiap 2 minggu</option>
+                      <option value="monthly">Setiap bulan (mis. Minggu pertama)</option>
+                    </select>
+                    {repeatFreq !== 'none' && (
+                      <label className="flex items-center gap-2 border-2 border-slate-200 rounded-xl px-3 bg-white">
+                        <span className="text-xs font-bold text-slate-500 uppercase whitespace-nowrap">Sampai:</span>
+                        <input
+                          type="date"
+                          value={repeatUntil}
+                          min={eventDate || undefined}
+                          onChange={(e) => setRepeatUntil(e.target.value)}
+                          className="w-full min-w-0 py-3 text-sm font-bold text-slate-700 bg-transparent focus:outline-none"
+                        />
+                      </label>
+                    )}
+                  </div>
+                  {repeatFreq !== 'none' && !eventDate && (
+                    <p className="text-xs font-semibold text-indigo-900">Isi tanggal mulai di atas terlebih dahulu.</p>
+                  )}
+                  {repeatPreview && (
+                    <p className="text-xs font-semibold text-indigo-900 leading-relaxed">
+                      {repeatPreview.length > 0 ? (
+                        <>{describeRecurrence(repeatFreq, eventDate)}: akan dibuat <b>{repeatPreview.length} jadwal</b> ({formatDateID(repeatPreview[0])} s/d {formatDateID(repeatPreview[repeatPreview.length - 1])}){repeatPreview.length >= MAX_REPEAT ? `, maksimal ${MAX_REPEAT} jadwal per seri` : ''}.</>
+                      ) : 'Tidak ada tanggal yang cocok dalam rentang ini.'}
+                    </p>
                   )}
                 </div>
-                <p className="text-xs text-slate-400 mt-2 font-medium">*Poster akan dikompresi otomatis (Maksimal 2MB).</p>
-              </div>
+              )}
+
+              {/* Edit jadwal rutin: satu tanggal saja atau seri berikutnya */}
+              {editingEventId && editingSeriesCount > 1 && (
+                <div className="bg-indigo-50/50 border-2 border-indigo-100 rounded-2xl p-4">
+                  <p className="flex items-center gap-2 text-xs font-black text-indigo-900 uppercase tracking-wider mb-2">
+                    <Repeat className="w-4 h-4" /> Jadwal rutin: terapkan perubahan ke
+                  </p>
+                  <label className="flex items-center gap-2 text-sm font-semibold text-slate-700 py-1 cursor-pointer">
+                    <input type="radio" name="editScope" checked={editScope === 'single'} onChange={() => setEditScope('single')} className="w-4 h-4" />
+                    Jadwal ini saja
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-semibold text-slate-700 py-1 cursor-pointer">
+                    <input type="radio" name="editScope" checked={editScope === 'series'} onChange={() => { setEditScope('series'); if (editingEvent) setEventDate(editingEvent.date); }} className="w-4 h-4" />
+                    Jadwal ini &amp; {editingSeriesCount - 1} jadwal berikutnya
+                  </label>
+                  {editScope === 'series' && (
+                    <p className="text-xs text-slate-500 mt-1">Tanggal masing-masing jadwal tidak berubah. Flyer hanya untuk jadwal ini.</p>
+                  )}
+                </div>
+              )}
+
+              {/* Upload Flyer/Poster */}
+              {(editingEventId || repeatFreq === 'none') ? (
+                <div>
+                  <label className="block text-xs font-black text-slate-500 mb-2 uppercase tracking-wider">Upload Flyer / Poster (Opsional)</label>
+                  <div className="flex items-center gap-4">
+                    <label className="flex items-center gap-2 bg-blue-50 text-blue-700 border-2 border-blue-200 px-4 py-3 rounded-xl cursor-pointer hover:bg-blue-100 transition font-bold text-sm">
+                      <ImageIcon className="w-4 h-4" /> Pilih Gambar...
+                      <input type="file" accept="image/*" onChange={handleFlyerUpload} className="hidden" />
+                    </label>
+                    {eventFlyer && (
+                      <div className="flex items-center gap-2">
+                        <div className="w-12 h-12 rounded-lg overflow-hidden border-2 border-slate-200">
+                          <img src={eventFlyer} alt="Flyer Preview" className="w-full h-full object-cover" />
+                        </div>
+                        <button type="button" onClick={() => setEventFlyer(null)} className="text-rose-500 text-xs font-bold hover:underline">Hapus</button>
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-400 mt-2 font-medium">*Poster akan dikompresi otomatis (Maksimal 2MB).</p>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500 font-medium bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  Flyer tidak ikut disimpan pada jadwal rutin supaya aplikasi tetap ringan. Setelah tersimpan, flyer bisa ditambahkan per tanggal lewat tombol Edit.
+                </p>
+              )}
 
               <div>
                 <label className="block text-xs font-black text-slate-500 mb-2 uppercase tracking-wider">Catatan Tambahan (Bisa multi baris)</label>
@@ -1647,14 +2087,43 @@ export default function App() {
 
               <button 
                 type="submit" 
-                className="w-full bg-blue-700 hover:bg-blue-800 text-white font-black uppercase tracking-wider py-4 rounded-2xl text-sm shadow-xl shadow-blue-700/30 transition mt-4"
+                disabled={savingEvent}
+                className="w-full bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white font-black uppercase tracking-wider py-4 rounded-2xl text-sm shadow-xl shadow-blue-700/30 transition mt-4"
               >
-                {editingEventId ? 'Simpan Perubahan Jadwal' : 'Simpan & Cek Konflik'}
+                {savingEvent ? 'Menyimpan...' : editingEventId ? 'Simpan Perubahan Jadwal' : repeatFreq !== 'none' ? (confirmedSkipKey && confirmedSkipKey === currentRepeatKey ? 'Simpan & Lewati Tanggal Bentrok' : 'Simpan Jadwal Rutin') : 'Simpan & Cek Konflik'}
               </button>
             </form>
           </div>
         </div>
       )}
+
+      {/* DIALOG HAPUS JADWAL RUTIN */}
+      {seriesDeleteTarget && (() => {
+        const following = events.filter(x => x.seriesId === seriesDeleteTarget.seriesId && x.date >= seriesDeleteTarget.date);
+        return (
+          <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-md z-50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full p-6 md:p-8 border border-blue-100 text-left">
+              <h3 className="font-black text-blue-950 text-lg uppercase tracking-wide mb-2 flex items-center gap-2">
+                <Repeat className="w-5 h-5 text-indigo-600" /> Hapus Jadwal Rutin
+              </h3>
+              <p className="text-sm text-slate-600 mb-6 leading-relaxed">
+                <b>{seriesDeleteTarget.title}</b> ({formatDateID(seriesDeleteTarget.date)}) adalah bagian dari jadwal rutin. Mana yang ingin dihapus?
+              </p>
+              <div className="space-y-2">
+                <button onClick={() => { deleteEvents([seriesDeleteTarget]); setSeriesDeleteTarget(null); }} className="w-full bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold py-3 rounded-xl text-sm transition">
+                  Hanya jadwal ini
+                </button>
+                <button onClick={() => { deleteEvents(following); setSeriesDeleteTarget(null); }} className="w-full bg-rose-600 hover:bg-rose-500 text-white font-bold py-3 rounded-xl text-sm transition">
+                  Jadwal ini &amp; {following.length - 1} jadwal berikutnya
+                </button>
+                <button onClick={() => setSeriesDeleteTarget(null)} className="w-full text-slate-500 hover:text-slate-800 font-bold py-2 text-sm">
+                  Batal
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* MODAL LIHAT DETAIL & FLYER */}
       {detailModalOpen && selectedEvent && (
@@ -1710,6 +2179,23 @@ export default function App() {
                   </p>
                 </div>
               </div>
+
+              {(selectedEvent.speaker || selectedEvent.recurrence) && (
+                <div className="mb-6 space-y-3">
+                  {selectedEvent.speaker && (
+                    <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100">
+                      <p className="text-xs font-bold text-slate-400 uppercase mb-1">Pembicara / Koordinator / Pendamping</p>
+                      <p className="font-bold text-slate-700">{selectedEvent.speaker}</p>
+                    </div>
+                  )}
+                  {selectedEvent.recurrence && (
+                    <div className="bg-indigo-50/60 border border-indigo-100 rounded-2xl p-4 flex items-center gap-3 text-sm font-semibold text-indigo-900">
+                      <Repeat className="w-4 h-4 text-indigo-600 shrink-0" />
+                      <span>Jadwal rutin: {describeRecurrence(selectedEvent.recurrence.freq, selectedEvent.date)}, s/d {formatDateID(selectedEvent.recurrence.until)}</span>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {selectedEvent.description && (
                 <div className="mb-6">
