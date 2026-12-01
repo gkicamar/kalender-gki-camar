@@ -41,6 +41,12 @@ service cloud.firestore {
         && (isAdmin() || resource.data.department == myProfile().department);
     }
 
+    // Pengaturan aplikasi (daftar Badan Pelayan & Ruangan). Publik boleh baca, hanya admin yang boleh ubah.
+    match /settings/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
     // Koleksi lama berisi password plain text (peninggalan sistem login lama).
     // Ditutup total - hapus manual koleksi ini di Firebase Console setelah migrasi selesai.
     match /accounts/{accId} {

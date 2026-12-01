@@ -52,7 +52,10 @@ function parseFlyerDataUrl(dataUrl) {
 
 function buildEmailHtml(ev, isUpdate, hasFlyer) {
   const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const heading = isUpdate ? 'Perubahan Jadwal Kegiatan' : 'Jadwal Kegiatan Baru';
+  const isSeries = !!ev.recurrenceText;
+  const heading = isUpdate
+    ? (isSeries ? 'Perubahan Jadwal Rutin' : 'Perubahan Jadwal Kegiatan')
+    : (isSeries ? 'Jadwal Rutin Baru' : 'Jadwal Kegiatan Baru');
   const intro = isUpdate
     ? 'Ada jadwal kegiatan yang DIUBAH di Kalender GKI Camar:'
     : 'Ada jadwal kegiatan baru yang ditambahkan di Kalender GKI Camar:';
@@ -67,6 +70,8 @@ function buildEmailHtml(ev, isUpdate, hasFlyer) {
         <tr><td style="padding:6px 0; color:#64748b;">Ruangan</td><td style="padding:6px 0; color:#0f172a;">${esc(ev.room)}</td></tr>
         <tr><td style="padding:6px 0; color:#64748b;">Badan Pelayan</td><td style="padding:6px 0; color:#0f172a;">${esc(ev.department)}</td></tr>
         <tr><td style="padding:6px 0; color:#64748b;">PIC</td><td style="padding:6px 0; color:#0f172a;">${esc(ev.pic)}</td></tr>
+        ${ev.speaker ? `<tr><td style="padding:6px 0; color:#64748b;">Pembicara</td><td style="padding:6px 0; color:#0f172a;">${esc(ev.speaker)}</td></tr>` : ''}
+        ${isSeries ? `<tr><td style="padding:6px 0; color:#64748b;">Pengulangan</td><td style="padding:6px 0; color:#0f172a;">${esc(ev.recurrenceText)}</td></tr>` : ''}
       </table>
       ${ev.description ? `<p style="color:#334155; white-space:pre-wrap;">${esc(ev.description)}</p>` : ''}
       ${hasFlyer ? `<div style="margin-top:16px;"><img src="cid:flyer" alt="Flyer" style="max-width:100%; border-radius:8px; border:1px solid #e2e8f0;" /></div>` : ''}
@@ -127,7 +132,7 @@ export default async function handler(req, res) {
       from: `"Kalender GKI Camar" <${process.env.GMAIL_USER}>`,
       to: process.env.GMAIL_USER,
       bcc: emails,
-      subject: `${isUpdate ? 'Perubahan Jadwal' : 'Jadwal Baru'}: ${ev.title}`,
+      subject: `${isUpdate ? 'Perubahan Jadwal' : 'Jadwal Baru'}${ev.recurrenceText ? ' Rutin' : ''}: ${ev.title}`,
       html: buildEmailHtml(ev, isUpdate, !!flyer),
       attachments: flyer
         ? [{ filename: flyer.filename, content: flyer.base64, encoding: 'base64', cid: 'flyer' }]
