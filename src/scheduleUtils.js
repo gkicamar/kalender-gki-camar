@@ -78,12 +78,26 @@ export function getWeekRange(dateStr) {
   return { start, end: addDaysStr(start, 6) };
 }
 
-// ["Senin,", "30 November '26"] - format kolom Hari/Tanggal di warta.
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+// ["Senin", "30 Nov"] - kolom Hari/Tgl di warta (ringkas; tahun cukup di judul).
 export function wartaDayLabel(dateStr) {
   const d = parse(dateStr);
-  const dd = String(d.getDate()).padStart(2, '0');
-  return [`${WARTA_DAY_NAMES[d.getDay()]},`, `${dd} ${MONTH_NAMES[d.getMonth()]} '${String(d.getFullYear()).slice(-2)}`];
+  return [WARTA_DAY_NAMES[d.getDay()], `${d.getDate()} ${MONTH_SHORT[d.getMonth()]}`];
 }
+
+// "30 November – 6 Desember 2026" untuk judul agenda.
+export function weekRangeLabel(start, end) {
+  const a = parse(start);
+  const b = parse(end);
+  let left = `${a.getDate()}`;
+  if (a.getFullYear() !== b.getFullYear()) left = `${a.getDate()} ${MONTH_NAMES[a.getMonth()]} ${a.getFullYear()}`;
+  else if (a.getMonth() !== b.getMonth()) left = `${a.getDate()} ${MONTH_NAMES[a.getMonth()]}`;
+  return `${left} – ${b.getDate()} ${MONTH_NAMES[b.getMonth()]} ${b.getFullYear()}`;
+}
+
+// Singkat nama ruangan supaya kolom Tempat tidak kepanjangan: "Ruang RPP Lantai 1" -> "R. RPP Lt. 1".
+export const shortRoom = (room) => String(room || '').replace(/^Ruang\s+/i, 'R. ').replace(/\bLantai\s+/gi, 'Lt. ');
 
 // Kelompokkan kegiatan dalam rentang tanggal per hari (urut tanggal & jam).
 export function groupWeekEvents(events, start, end) {
@@ -101,38 +115,47 @@ const esc = (s) =>
 
 const speakerOf = (ev) => (ev.speaker && ev.speaker.trim()) || ev.department || '';
 
-// Tabel "AGENDA SEPEKAN GKI CAMAR" dengan style inline, supaya tampil sama di layar,
-// saat dicetak, dan saat ditempel (paste) ke Word / Google Docs.
-export function buildAgendaHtml(groups) {
+// Tabel "AGENDA SEPEKAN GKI CAMAR" (5 kolom, rata kiri) dengan style inline, supaya tampil
+// sama di layar, saat dicetak, dan saat ditempel (paste) ke Word / Google Docs.
+export function buildAgendaHtml(groups, range) {
   const B = '1px solid #000';
-  const cell = 'padding:2px 6px;text-align:center;vertical-align:top;font-family:Arial,Helvetica,sans-serif;font-size:10.5pt;line-height:1.25;color:#000;';
-  const head = `${cell}border:${B};background:#d0d0d0;font-weight:bold;vertical-align:middle;`;
+  const font = 'font-family:Arial,Helvetica,sans-serif;color:#000;';
+  const cell = `${font}padding:3px 6px;text-align:left;vertical-align:top;font-size:10pt;line-height:1.3;`;
+  const head = `${cell}border:${B};background:#d0d0d0;font-weight:bold;`;
   let html =
-    '<table style="border-collapse:collapse;width:100%;max-width:820px;margin:0 auto;-webkit-print-color-adjust:exact;print-color-adjust:exact;">' +
-    `<tr><td colspan="4" style="${cell}border:${B};background:#000;color:#fff;font-size:15pt;font-weight:900;padding:5px;">AGENDA SEPEKAN GKI CAMAR</td></tr>` +
-    `<tr><td style="${head}width:18%">Hari<br>Tanggal</td><td style="${head}width:10%">Waktu</td>` +
-    `<td style="${head}width:35%">Kebaktian/Kegiatan</td><td style="${head}width:37%">Pembicara/Koordinator/Pendamping</td></tr>`;
+    '<table style="border-collapse:collapse;width:100%;-webkit-print-color-adjust:exact;print-color-adjust:exact;">' +
+    `<tr><td colspan="5" style="${font}border:${B};background:#000;color:#fff;text-align:center;padding:5px 6px;">` +
+    '<div style="font-size:15pt;font-weight:900;">AGENDA SEPEKAN GKI CAMAR</div>' +
+    (range ? `<div style="font-size:10pt;font-weight:bold;">${esc(weekRangeLabel(range.start, range.end))}</div>` : '') +
+    '</td></tr>' +
+    `<tr><td style="${head}width:12%">Hari/Tgl</td><td style="${head}width:8%">Jam</td>` +
+    `<td style="${head}width:35%">Kegiatan</td><td style="${head}width:21%">Tempat</td>` +
+    `<td style="${head}width:24%">Pembicara/PJ</td></tr>`;
   for (const g of groups) {
     const [dayName, dayDate] = wartaDayLabel(g.date);
     g.events.forEach((ev, i) => {
-      const edge = `border-left:${B};border-right:${B};${i === 0 ? `border-top:${B};` : ''}${i === g.events.length - 1 ? `border-bottom:${B};` : ''}`;
+      // Garis tipis abu-abu antar kegiatan di hari yang sama, garis hitam antar hari.
+      const edge = `border-left:${B};border-right:${B};border-top:${i === 0 ? B : '1px solid #c8c8c8'};` +
+        (i === g.events.length - 1 ? `border-bottom:${B};` : '');
       html += '<tr>';
       if (i === 0) {
-        html += `<td rowspan="${g.events.length}" style="${cell}border:${B};vertical-align:middle;">${esc(dayName)}<br>${esc(dayDate)}</td>`;
+        html += `<td rowspan="${g.events.length}" style="${cell}border:${B};"><b>${esc(dayName)}</b><br>${esc(dayDate)}</td>`;
       }
-      // Tempat/ruangan sebagai catatan kecil di bawah nama kegiatan (format 4 kolom warta tetap).
-      const place = ev.room ? `<br><span style="font-size:9pt;font-style:italic;">(${esc(ev.room)})</span>` : '';
-      html += `<td style="${cell}${edge}">${esc(ev.startTime)}</td><td style="${cell}${edge}">${esc(ev.title)}${place}</td><td style="${cell}${edge}">${esc(speakerOf(ev))}</td></tr>`;
+      html += `<td style="${cell}${edge}">${esc(ev.startTime)}</td><td style="${cell}${edge}">${esc(ev.title)}</td>` +
+        `<td style="${cell}${edge}">${esc(shortRoom(ev.room))}</td><td style="${cell}${edge}">${esc(speakerOf(ev))}</td></tr>`;
     });
   }
   return `${html}</table>`;
 }
 
-export function buildAgendaText(groups) {
-  const lines = ['AGENDA SEPEKAN GKI CAMAR', 'Hari/Tanggal\tWaktu\tKebaktian/Kegiatan\tPembicara/Koordinator/Pendamping'];
+export function buildAgendaText(groups, range) {
+  const lines = [
+    `AGENDA SEPEKAN GKI CAMAR${range ? ` (${weekRangeLabel(range.start, range.end)})` : ''}`,
+    'Hari/Tgl\tJam\tKegiatan\tTempat\tPembicara/PJ',
+  ];
   for (const g of groups) {
-    const label = wartaDayLabel(g.date).join(' ');
-    g.events.forEach((ev, i) => lines.push(`${i === 0 ? label : ''}\t${ev.startTime}\t${ev.title}${ev.room ? ` (${ev.room})` : ''}\t${speakerOf(ev)}`));
+    const label = wartaDayLabel(g.date).join(', ');
+    g.events.forEach((ev, i) => lines.push(`${i === 0 ? label : ''}\t${ev.startTime}\t${ev.title}\t${shortRoom(ev.room)}\t${speakerOf(ev)}`));
   }
   return lines.join('\n');
 }

@@ -840,10 +840,10 @@ export default function App() {
   // ===== Agenda Sepekan (format warta cetak) =====
   const agendaWeek = getWeekRange(agendaDate);
   const agendaGroups = groupWeekEvents(events, agendaWeek.start, agendaWeek.end);
-  const agendaHtml = buildAgendaHtml(agendaGroups);
+  const agendaHtml = buildAgendaHtml(agendaGroups, agendaWeek);
 
   const handleCopyAgenda = async () => {
-    const text = buildAgendaText(agendaGroups);
+    const text = buildAgendaText(agendaGroups, agendaWeek);
     try {
       if (window.ClipboardItem && navigator.clipboard?.write) {
         await navigator.clipboard.write([new window.ClipboardItem({
@@ -1486,7 +1486,7 @@ export default function App() {
                   <p className="text-sm text-slate-500 font-semibold mt-1">
                     {formatDateID(agendaWeek.start)} – {formatDateID(agendaWeek.end)} · {agendaGroups.reduce((n, g) => n + g.events.length, 0)} kegiatan
                   </p>
-                  <p className="text-xs text-slate-400 font-medium mt-1">Tempat/ruangan tampil di bawah nama kegiatan. Kolom Pembicara/Koordinator diambil dari isian jadwal; jika kosong memakai nama Badan Pelayan.</p>
+                  <p className="text-xs text-slate-400 font-medium mt-1">Kolom Pembicara/PJ diambil dari isian Pembicara/Koordinator pada jadwal; jika kosong memakai nama Badan Pelayan.</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button onClick={() => setAgendaDate(addDaysStr(agendaWeek.start, -7))} className="p-2.5 bg-slate-50 hover:bg-blue-600 hover:text-white rounded-xl text-slate-600 transition border border-slate-200" title="Pekan sebelumnya">
@@ -1518,7 +1518,7 @@ export default function App() {
               {agendaGroups.length === 0 ? (
                 <p className="text-center text-slate-400 font-bold py-12">Belum ada kegiatan pada pekan ini.</p>
               ) : (
-                <div className="min-w-[560px]" dangerouslySetInnerHTML={{ __html: agendaHtml }} />
+                <div className="min-w-[640px]" dangerouslySetInnerHTML={{ __html: agendaHtml }} />
               )}
             </div>
           </div>
