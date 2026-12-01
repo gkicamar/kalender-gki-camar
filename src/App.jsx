@@ -1486,7 +1486,7 @@ export default function App() {
                   <p className="text-sm text-slate-500 font-semibold mt-1">
                     {formatDateID(agendaWeek.start)} – {formatDateID(agendaWeek.end)} · {agendaGroups.reduce((n, g) => n + g.events.length, 0)} kegiatan
                   </p>
-                  <p className="text-xs text-slate-400 font-medium mt-1">Kolom Pembicara/Koordinator diambil dari isian jadwal; jika kosong memakai nama Badan Pelayan.</p>
+                  <p className="text-xs text-slate-400 font-medium mt-1">Tempat/ruangan tampil di bawah nama kegiatan. Kolom Pembicara/Koordinator diambil dari isian jadwal; jika kosong memakai nama Badan Pelayan.</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button onClick={() => setAgendaDate(addDaysStr(agendaWeek.start, -7))} className="p-2.5 bg-slate-50 hover:bg-blue-600 hover:text-white rounded-xl text-slate-600 transition border border-slate-200" title="Pekan sebelumnya">

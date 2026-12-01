@@ -120,7 +120,9 @@ export function buildAgendaHtml(groups) {
       if (i === 0) {
         html += `<td rowspan="${g.events.length}" style="${cell}border:${B};vertical-align:middle;">${esc(dayName)}<br>${esc(dayDate)}</td>`;
       }
-      html += `<td style="${cell}${edge}">${esc(ev.startTime)}</td><td style="${cell}${edge}">${esc(ev.title)}</td><td style="${cell}${edge}">${esc(speakerOf(ev))}</td></tr>`;
+      // Tempat/ruangan sebagai catatan kecil di bawah nama kegiatan (format 4 kolom warta tetap).
+      const place = ev.room ? `<br><span style="font-size:9pt;font-style:italic;">(${esc(ev.room)})</span>` : '';
+      html += `<td style="${cell}${edge}">${esc(ev.startTime)}</td><td style="${cell}${edge}">${esc(ev.title)}${place}</td><td style="${cell}${edge}">${esc(speakerOf(ev))}</td></tr>`;
     });
   }
   return `${html}</table>`;
@@ -130,7 +132,7 @@ export function buildAgendaText(groups) {
   const lines = ['AGENDA SEPEKAN GKI CAMAR', 'Hari/Tanggal\tWaktu\tKebaktian/Kegiatan\tPembicara/Koordinator/Pendamping'];
   for (const g of groups) {
     const label = wartaDayLabel(g.date).join(' ');
-    g.events.forEach((ev, i) => lines.push(`${i === 0 ? label : ''}\t${ev.startTime}\t${ev.title}\t${speakerOf(ev)}`));
+    g.events.forEach((ev, i) => lines.push(`${i === 0 ? label : ''}\t${ev.startTime}\t${ev.title}${ev.room ? ` (${ev.room})` : ''}\t${speakerOf(ev)}`));
   }
   return lines.join('\n');
 }
